@@ -4,7 +4,8 @@ version = "0.2.0"
 edition = "2024"
 
 [dependencies]
-eframe = "0.33"
-egui_colors = "0.10.0"
-rand = "0.8.5"
-lyon = "1.0.1"
+eframe = "0.38"
+egui_colors = "0.15"
+glam = "0.34"
+rand = "0.10"
+lyon = "1.0"
