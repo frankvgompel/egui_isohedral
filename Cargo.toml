@@ -9,3 +9,7 @@ egui_colors = "0.15"
 glam = "0.34"
 rand = "0.10"
 lyon = "1.0"
+
+# optimised dependencies keep debug builds smooth
+[profile.dev.package."*"]
+opt-level = 2

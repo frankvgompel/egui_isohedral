@@ -1,0 +1,278 @@
+//! The tiling view: the prototile is tessellated once and every tile is an affine copy of it,
+//! shown in an `egui::Scene` for panning and zooming.
+
+use crate::geom::{Affine2, Vec2, vec2};
+use crate::tactile::IsohedralTiling;
+use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Ui, epaint::Vertex};
+use lyon::math::point;
+use lyon::path::Path;
+use lyon::tessellation::{
+    BuffersBuilder, FillOptions, FillTessellator, FillVertex, LineJoin, StrokeOptions,
+    StrokeTessellator, StrokeVertex, VertexBuffers,
+};
+
+/// Scene points per tiling unit at zoom 1.
+const UNIT: f32 = 100.0;
+/// Outline width in screen points at zoom 1 and above; zoomed out, lines shrink with the tiles.
+const LINE_PX: f32 = 5.0;
+/// Above this estimated number of tiles nothing is drawn.
+const MAX_TILES: f32 = 20_000.0;
+
+pub struct Palette {
+    pub tiles: [Color32; 3],
+    pub line: Color32,
+}
+
+/// State of the tiling view.
+#[derive(Default)]
+pub struct TilingView {
+    /// Visible part of the scene, kept between frames.
+    scene_rect: Option<Rect>,
+    mesh: TileMesh,
+    /// Estimated number of tiles in the last frame, if it was too many to draw.
+    pub too_many: Option<usize>,
+}
+
+impl TilingView {
+    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        tiling: &IsohedralTiling,
+        outline: Vec<Vec2>,
+        palette: &Palette,
+    ) {
+        // first frame: zoom 1 with the tiling origin in the centre
+        let scene_rect = (self.scene_rect)
+            .get_or_insert_with(|| Rect::from_center_size(Pos2::ZERO, ui.available_size()));
+        let too_many = egui::Scene::new()
+            .zoom_range(0.1..=10.0)
+            .show(ui, scene_rect, |ui| {
+                let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
+                let zoom = to_screen.map_or(1.0, |t| t.scaling);
+                self.mesh.update(outline, zoom);
+                let (min, max) = match region(tiling, &self.mesh.outline, ui.clip_rect()) {
+                    Ok(bounds) => bounds,
+                    Err(estimate) => return Some(estimate),
+                };
+                let to_scene = Affine2::from_scale(Vec2::splat(UNIT));
+                for mesh in self.mesh.instances(tiling, min, max, to_scene, palette) {
+                    ui.painter().add(Shape::mesh(mesh));
+                }
+                None
+            })
+            .inner;
+        if too_many != self.too_many {
+            self.too_many = too_many;
+            ui.ctx().request_repaint(); // the controls already showed the old state this frame
+        }
+    }
+}
+
+/// Region (tiling units) whose tiles cover `visible` (scene points), widened by the reach of a
+/// tile plus one lattice cell; or the estimated number of tiles if that exceeds `MAX_TILES`.
+fn region(
+    tiling: &IsohedralTiling,
+    outline: &[Vec2],
+    visible: Rect,
+) -> Result<(Vec2, Vec2), usize> {
+    let (t1, t2) = (*tiling.t1(), *tiling.t2());
+    let margin = reach(tiling, outline) + t1.length() + t2.length();
+    let min = vec2(visible.min.x, visible.min.y) / UNIT - margin;
+    let max = vec2(visible.max.x, visible.max.y) / UNIT + margin;
+    let size = max - min;
+    let estimate = size.x * size.y / t1.perp_dot(t2).abs() * tiling.num_aspects() as f32;
+    if estimate > MAX_TILES || estimate.is_nan() {
+        return Err(estimate.min(1e9) as usize);
+    }
+    Ok((min, max))
+}
+
+/// Largest distance from a tile's lattice point to its outline, over all aspects.
+fn reach(tiling: &IsohedralTiling, outline: &[Vec2]) -> f32 {
+    (0..tiling.num_aspects())
+        .flat_map(|a| {
+            let m = *tiling.aspect_transform(a);
+            outline.iter().map(move |&p| m.transform_point2(p).length())
+        })
+        .fold(0.0, f32::max)
+}
+
+type Buffers = VertexBuffers<Vec2, u32>;
+
+/// The prototile tessellated in tiling units; rebuilt only when its input changes.
+#[derive(Default)]
+struct TileMesh {
+    outline: Vec<Vec2>,
+    /// Zoom the outline stroke was built for.
+    zoom: f32,
+    fill: Buffers,
+    line: Buffers,
+}
+
+impl TileMesh {
+    fn update(&mut self, outline: Vec<Vec2>, zoom: f32) {
+        if outline == self.outline && zoom == self.zoom {
+            return;
+        }
+        self.fill.clear();
+        self.line.clear();
+        if let Some(path) = closed_path(&outline) {
+            let line_options = StrokeOptions::default()
+                .with_line_width(LINE_PX / (UNIT * zoom.max(1.0)))
+                .with_line_join(LineJoin::Round)
+                .with_tolerance(0.25 / (UNIT * zoom)); // a quarter of a screen point
+            let fill = FillTessellator::new().tessellate_path(
+                &path,
+                &FillOptions::default(),
+                &mut BuffersBuilder::new(&mut self.fill, |v: FillVertex| to_vec2(v.position())),
+            );
+            let line = StrokeTessellator::new().tessellate_path(
+                &path,
+                &line_options,
+                &mut BuffersBuilder::new(&mut self.line, |v: StrokeVertex| to_vec2(v.position())),
+            );
+            if fill.is_err() || line.is_err() {
+                // draw nothing rather than half a tile
+                self.fill.clear();
+                self.line.clear();
+            }
+        }
+        self.outline = outline;
+        self.zoom = zoom;
+    }
+
+    /// All tiles in the region `min..max` (tiling units) as two meshes in scene points:
+    /// first all fills, then all outlines on top.
+    fn instances(
+        &self,
+        tiling: &IsohedralTiling,
+        min: Vec2,
+        max: Vec2,
+        to_scene: Affine2,
+        palette: &Palette,
+    ) -> [Mesh; 2] {
+        let (mut fills, mut lines) = (Mesh::default(), Mesh::default());
+        for tile in tiling.fill_region(min.x, min.y, max.x, max.y).iter() {
+            let m = to_scene * tile.transform;
+            let colour = palette.tiles[tiling.colour(tile.t1, tile.t2, tile.aspect)];
+            push(&mut fills, &self.fill, m, colour);
+            push(&mut lines, &self.line, m, palette.line);
+        }
+        [fills, lines]
+    }
+}
+
+fn push(dst: &mut Mesh, src: &Buffers, m: Affine2, color: Color32) {
+    let base = dst.vertices.len() as u32;
+    dst.indices.extend(src.indices.iter().map(|&i| base + i));
+    dst.vertices.extend(src.vertices.iter().map(|&v| {
+        let p = m.transform_point2(v);
+        Vertex {
+            pos: Pos2::new(p.x, p.y),
+            uv: egui::epaint::WHITE_UV,
+            color,
+        }
+    }));
+}
+
+fn closed_path(points: &[Vec2]) -> Option<Path> {
+    let (first, rest) = points.split_first()?;
+    let mut builder = Path::builder();
+    builder.begin(point(first.x, first.y));
+    for p in rest {
+        builder.line_to(point(p.x, p.y));
+    }
+    builder.close();
+    Some(builder.build())
+}
+
+fn to_vec2(p: lyon::math::Point) -> Vec2 {
+    vec2(p.x, p.y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prototile::{default_edges, outline};
+    use crate::tactile::get_tiling_type;
+
+    /// Even-odd point-in-polygon test.
+    fn inside(p: Vec2, poly: &[Vec2]) -> bool {
+        let mut c = false;
+        for (i, &a) in poly.iter().enumerate() {
+            let b = poly[(i + 1) % poly.len()];
+            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+                c = !c;
+            }
+        }
+        c
+    }
+
+    /// The tiles of `region` leave no gaps along the border of the visible rectangle, for every
+    /// tiling type, both around the origin and in a panned, zoomed-out view.
+    #[test]
+    fn region_covers_visible_border() {
+        let views = [
+            Rect::from_center_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0)),
+            Rect::from_center_size(Pos2::new(5000.0, -3000.0), egui::vec2(4000.0, 2500.0)),
+        ];
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let o = outline(&t, &default_edges(&t));
+            for visible in views {
+                let (min, max) = region(&t, &o, visible).expect("default tilings fit");
+                let tiles: Vec<Vec<Vec2>> = t
+                    .fill_region(min.x, min.y, max.x, max.y)
+                    .iter()
+                    .map(|tile| {
+                        o.iter()
+                            .map(|&p| tile.transform.transform_point2(p))
+                            .collect()
+                    })
+                    .collect();
+                let a = vec2(visible.min.x, visible.min.y) / UNIT;
+                let b = vec2(visible.max.x, visible.max.y) / UNIT;
+                for k in 0..=40 {
+                    let f = k as f32 / 40.0;
+                    let x = a.x + f * (b.x - a.x);
+                    let y = a.y + f * (b.y - a.y);
+                    for p in [vec2(x, a.y), vec2(x, b.y), vec2(a.x, y), vec2(b.x, y)] {
+                        let p = p + vec2(1e-3, 1e-3); // avoid sampling exactly on a tile edge
+                        assert!(
+                            tiles.iter().any(|tile| inside(p, tile)),
+                            "{}: gap at {p} in view {visible:?}",
+                            t.tiling_type()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// A nearly degenerate lattice is reported instead of drawn (IH68 at v0 = 0.2365).
+    #[test]
+    fn degenerate_lattice_is_not_drawn() {
+        let mut t = IsohedralTiling::new(get_tiling_type(61));
+        assert_eq!(t.tiling_type().to_string(), "IH68");
+        t.set_parameters(&[0.2365, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let o = outline(&t, &default_edges(&t));
+        let visible = Rect::from_center_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        assert!(matches!(region(&t, &o, visible), Err(n) if n > MAX_TILES as usize));
+    }
+
+    /// Every prototile tessellates into a non-empty fill and outline.
+    #[test]
+    fn every_prototile_tessellates() {
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let mut mesh = TileMesh::default();
+            mesh.update(outline(&t, &default_edges(&t)), 1.0);
+            assert!(
+                !mesh.fill.indices.is_empty() && !mesh.line.indices.is_empty(),
+                "{}",
+                t.tiling_type()
+            );
+        }
+    }
+}

@@ -1,5 +1,6 @@
 use crate::interface;
 use crate::prototile::{self, Edges};
+use crate::render::{Palette, TilingView};
 use crate::tactile::{IsohedralTiling, get_tiling_type};
 use eframe::egui::{self, Ui};
 use egui_colors::{Colorix, utils};
@@ -10,6 +11,7 @@ pub struct App {
     pub tile_type_num: usize,
     pub tiling: IsohedralTiling,
     pub edges: Edges,
+    pub view: TilingView,
     pub set_params: bool,
 }
 
@@ -17,6 +19,23 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.colorix.set_animator(ui);
         interface::draw_interface(self, ui);
+
+        let tokens = self.colorix.animator.animated_tokens;
+        let palette = Palette {
+            tiles: [
+                tokens.active_ui_element_background(),
+                tokens.solid_backgrounds(),
+                tokens.hovered_ui_element_border(),
+            ],
+            line: tokens.low_contrast_text(),
+        };
+        let outline = prototile::outline(&self.tiling, &self.edges);
+        self.view.show(ui, &self.tiling, outline, &palette);
+    }
+
+    /// The window background follows the (animated) theme.
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
     }
 }
 
@@ -42,9 +61,13 @@ impl App {
 }
 
 pub fn init() -> Result<(), eframe::Error> {
+    let options = eframe::NativeOptions {
+        multisampling: 4, // anti-aliasing for the lyon meshes
+        ..Default::default()
+    };
     eframe::run_native(
         "egui Isohedral",
-        eframe::NativeOptions::default(),
+        options,
         Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
     )
 }
