@@ -63,8 +63,8 @@ impl Editor {
         {
             prototile::drag(tiling, edges, view, grip, v(p));
         }
-        if response.drag_stopped() {
-            self.drag = None;
+        if !response.dragged() {
+            self.drag = None; // released, or the window was hidden mid-drag
         }
         let shift_click = response.clicked() && ui.input(|i| i.modifiers.shift);
         if (response.secondary_clicked() || response.long_touched() || shift_click)

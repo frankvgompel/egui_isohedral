@@ -9,6 +9,20 @@ This is not a library.
 
 The drawing of concave polygons is supported by the crate [Lyon](https://crates.io/crates/lyon). 
 
+## Controls
+
+| Input | Action |
+|---|---|
+| ← / → | previous / next tiling type |
+| space | hide or show the windows |
+| `,` / `.` (with shift: `<` / `>`) | zoom out / in |
+| drag or scroll on the tiling | pan |
+| Ctrl/⌘ + scroll or pinch | zoom |
+| drag a node in the Prototile window | move it |
+| drag a line in the Prototile window | add a node there and move it |
+| right-click, shift-click or long touch on a node | delete it |
+| Random theme, the theme menu or ☀/🌙 | new colours; the tile shape morphs along |
+
 ## Credit
 
 All credit goes to [Craig S. Kaplan](https://isohedral.ca/about/) for the original code, research, and data.

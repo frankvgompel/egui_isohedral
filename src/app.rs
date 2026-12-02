@@ -16,6 +16,8 @@ pub struct App {
     pub view: TilingView,
     pub editor: Editor,
     pub morph: Morph,
+    /// Space hides both windows, leaving only the tiling.
+    pub hide_ui: bool,
 }
 
 impl eframe::App for App {
@@ -31,8 +33,11 @@ impl eframe::App for App {
             line: tokens.low_contrast_text(),
         };
 
-        interface::draw_interface(self, ui);
-        (self.editor).show(ui, &self.tiling, &mut self.edges, palette.tiles[0]);
+        interface::handle_keys(self, ui);
+        if !self.hide_ui {
+            interface::draw_interface(self, ui);
+            (self.editor).show(ui, &self.tiling, &mut self.edges, palette.tiles[0]);
+        }
         self.morph.step(ui, &self.colorix, &mut self.tiling);
 
         let outline = prototile::outline(&self.tiling, &self.edges);

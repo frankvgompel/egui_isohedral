@@ -3,7 +3,7 @@
 
 use crate::geom::{Affine2, Vec2, vec2};
 use crate::tactile::IsohedralTiling;
-use eframe::egui::{self, Color32, Mesh, Pos2, Rect, Shape, Ui, epaint::Vertex};
+use eframe::egui::{self, Color32, Mesh, Pos2, Rangef, Rect, Shape, Ui, epaint::Vertex};
 use lyon::math::point;
 use lyon::path::Path;
 use lyon::tessellation::{
@@ -17,6 +17,11 @@ const UNIT: f32 = 100.0;
 const LINE_PX: f32 = 5.0;
 /// Above this estimated number of tiles nothing is drawn.
 const MAX_TILES: f32 = 20_000.0;
+/// Zoom limits of the view.
+const ZOOM_RANGE: Rangef = Rangef {
+    min: 0.1,
+    max: 10.0,
+};
 
 pub struct Palette {
     pub tiles: [Color32; 3],
@@ -66,7 +71,7 @@ impl TilingView {
         let scene_rect = (self.scene_rect)
             .get_or_insert_with(|| Rect::from_center_size(Pos2::ZERO, ui.available_size()));
         let notice = egui::Scene::new()
-            .zoom_range(0.1..=10.0)
+            .zoom_range(ZOOM_RANGE)
             .show(ui, scene_rect, |ui| {
                 let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
                 let zoom = to_screen.map_or(1.0, |t| t.scaling);
@@ -85,6 +90,14 @@ impl TilingView {
         if notice != self.notice {
             self.notice = notice;
             ui.ctx().request_repaint(); // the controls already showed the old state this frame
+        }
+    }
+
+    /// Zooms by `factor` (above 1: closer) around the centre of the view; the scene keeps the
+    /// result within `ZOOM_RANGE`.
+    pub fn zoom(&mut self, factor: f32) {
+        if let Some(rect) = &mut self.scene_rect {
+            *rect = Rect::from_center_size(rect.center(), rect.size() / factor);
         }
     }
 }
@@ -287,6 +300,38 @@ mod tests {
         let o = outline(&t, &default_edges(&t));
         let visible = Rect::from_center_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0));
         assert!(matches!(region(&t, &o, visible), Err(n) if n > MAX_TILES as usize));
+    }
+
+    /// `zoom` scales the view about its centre, and the scene keeps the zoom within
+    /// `ZOOM_RANGE`.
+    #[test]
+    fn zoom_keeps_the_centre_and_the_range() {
+        let ctx = egui::Context::default();
+        let t = IsohedralTiling::new(get_tiling_type(0));
+        let o = outline(&t, &default_edges(&t));
+        let palette = Palette {
+            tiles: [Color32::GRAY; 3],
+            line: Color32::BLACK,
+        };
+        let mut view = TilingView::default();
+        let frame = |view: &mut TilingView| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| view.show(ui, &t, o.clone(), true, &palette));
+            (view.scene_rect.expect("set by show"), view.mesh.zoom)
+        };
+        let (start, zoom) = frame(&mut view);
+        assert!((zoom - 1.0).abs() < 1e-6);
+        view.zoom(1.5);
+        let (rect, zoom) = frame(&mut view);
+        assert!((zoom - 1.5).abs() < 1e-4, "{zoom}");
+        assert!((rect.center() - start.center()).length() < 1e-3);
+        view.zoom(1e3);
+        assert!((frame(&mut view).1 - ZOOM_RANGE.max).abs() < 1e-4);
+        view.zoom(1e-6);
+        assert!((frame(&mut view).1 - ZOOM_RANGE.min).abs() < 1e-4);
     }
 
     /// Every prototile tessellates into a non-empty fill and outline.
