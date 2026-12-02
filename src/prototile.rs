@@ -1,7 +1,8 @@
-//! The prototile: canonical edge shapes and the outline derived from them.
+//! The prototile: canonical edge shapes, the outline derived from them, and the edits of the
+//! editor (grab, drag, remove) as pure functions.
 
-use crate::geom::{Vec2, is_simple};
-use crate::tactile::IsohedralTiling;
+use crate::geom::{Affine2, Vec2, dist_to_segment, is_simple, vec2};
+use crate::tactile::{EdgeShape, IsohedralTiling};
 
 /// Canonical edge shapes, indexed by edge-shape id. Each is a polyline from (0, 0) to (1, 0);
 /// the first half of a U edge may end at (1, y).
@@ -34,6 +35,165 @@ pub fn outline(tiling: &IsohedralTiling, edges: &[Vec<Vec2>]) -> Vec<Vec2> {
 /// collapse and the outline neither crosses nor touches itself.
 pub fn is_valid(tiling: &IsohedralTiling, outline: &[Vec2]) -> bool {
     tiling.t1().perp_dot(*tiling.t2()).abs() > 1e-6 && is_simple(outline)
+}
+
+/// An editable node of an edge shape, held through one of the parts the shape appears in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grip {
+    /// Index of the part in `tiling.parts()`.
+    pub part: usize,
+    /// The node `edges[id][idx]`.
+    pub id: usize,
+    pub idx: usize,
+    /// The midpoint of a U edge, which only moves along the perpendicular bisector.
+    pub u_mid: bool,
+}
+
+// The functions below take a point `p` in the coordinates that `view` maps the tiling to
+// (the editor canvas) and a grab distance `r` in the same units.
+
+/// The editable node nearest to `p` within `r`.
+pub fn node_at(
+    tiling: &IsohedralTiling,
+    edges: &[Vec<Vec2>],
+    view: Affine2,
+    p: Vec2,
+    r: f32,
+) -> Option<Grip> {
+    let nodes = editable(tiling).flat_map(|(part, m, id, u)| {
+        let (m, last) = (view * m, edges[id].len() - 1);
+        (1..=last)
+            .filter(move |&idx| idx < last || u)
+            .map(move |idx| {
+                let grip = Grip {
+                    part,
+                    id,
+                    idx,
+                    u_mid: idx == last,
+                };
+                (m.transform_point2(edges[id][idx]).distance(p), grip)
+            })
+    });
+    nearest(nodes, r)
+}
+
+/// The segment nearest to `p` within `r`, as the grip a node inserted there gets. Nothing
+/// near a fixed point (a tiling vertex or the midpoint of an S edge).
+pub fn segment_at(
+    tiling: &IsohedralTiling,
+    edges: &[Vec<Vec2>],
+    view: Affine2,
+    p: Vec2,
+    r: f32,
+) -> Option<Grip> {
+    if fixed_points(tiling, edges, view).any(|q| q.distance(p) < r) {
+        return None;
+    }
+    let segments = editable(tiling).flat_map(|(part, m, id, _)| {
+        let m = view * m;
+        edges[id].windows(2).enumerate().map(move |(i, s)| {
+            let grip = Grip {
+                part,
+                id,
+                idx: i + 1,
+                u_mid: false,
+            };
+            (
+                dist_to_segment(p, m.transform_point2(s[0]), m.transform_point2(s[1])),
+                grip,
+            )
+        })
+    });
+    nearest(segments, r)
+}
+
+/// Takes hold of the node at `p`, or inserts one on the segment at `p` (tactile-js: `startEdit`).
+pub fn grab(
+    tiling: &IsohedralTiling,
+    edges: &mut [Vec<Vec2>],
+    view: Affine2,
+    p: Vec2,
+    r: f32,
+) -> Option<Grip> {
+    if let Some(grip) = node_at(tiling, edges, view, p, r) {
+        return Some(grip);
+    }
+    let grip = segment_at(tiling, edges, view, p, r)?;
+    let q = to_edge(tiling, view, grip)?.transform_point2(p);
+    edges[grip.id].insert(grip.idx, q);
+    Some(grip)
+}
+
+/// Moves the held node to `p`; a U midpoint stays on the perpendicular bisector
+/// (tactile-js: `moveEdit`).
+pub fn drag(tiling: &IsohedralTiling, edges: &mut [Vec<Vec2>], view: Affine2, grip: Grip, p: Vec2) {
+    let Some(m) = to_edge(tiling, view, grip) else {
+        return;
+    };
+    if let Some(node) = edges.get_mut(grip.id).and_then(|e| e.get_mut(grip.idx)) {
+        let q = m.transform_point2(p);
+        *node = if grip.u_mid { vec2(1.0, q.y) } else { q };
+    }
+}
+
+/// Removes the inner node at `p`; returns whether there was one. A U midpoint stays.
+pub fn remove(
+    tiling: &IsohedralTiling,
+    edges: &mut [Vec<Vec2>],
+    view: Affine2,
+    p: Vec2,
+    r: f32,
+) -> bool {
+    match node_at(tiling, edges, view, p, r) {
+        Some(grip) if !grip.u_mid => {
+            edges[grip.id].remove(grip.idx);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The parts with an editable edge shape (not I): index, transform, edge-shape id, and
+/// whether the part is the first half of a U edge, whose end point is the movable midpoint.
+fn editable(tiling: &IsohedralTiling) -> impl Iterator<Item = (usize, Affine2, usize, bool)> + '_ {
+    tiling
+        .parts()
+        .enumerate()
+        .filter(|(_, s)| s.shape() != EdgeShape::I)
+        .map(|(i, s)| {
+            (
+                i,
+                s.transform(),
+                s.id(),
+                s.shape() == EdgeShape::U && !s.second(),
+            )
+        })
+}
+
+/// Points that never move: the tiling vertices and the midpoints of S edges.
+fn fixed_points<'a>(
+    tiling: &'a IsohedralTiling,
+    edges: &'a [Vec<Vec2>],
+    view: Affine2,
+) -> impl Iterator<Item = Vec2> + 'a {
+    tiling.parts().flat_map(move |s| {
+        let (m, ej) = (view * s.transform(), &edges[s.id()]);
+        let end = (s.shape() != EdgeShape::U).then(|| m.transform_point2(ej[ej.len() - 1]));
+        std::iter::once(m.transform_point2(ej[0])).chain(end)
+    })
+}
+
+/// From the coordinates of `view` to the canonical edge coordinates of the grip's part.
+fn to_edge(tiling: &IsohedralTiling, view: Affine2, grip: Grip) -> Option<Affine2> {
+    let part = tiling.parts().nth(grip.part)?;
+    Some((view * part.transform()).inverse())
+}
+
+fn nearest<T>(candidates: impl Iterator<Item = (f32, T)>, r: f32) -> Option<T> {
+    candidates
+        .filter(|(d, _)| *d < r)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t)
 }
 
 #[cfg(test)]
@@ -150,5 +310,60 @@ mod tests {
         assert!(is_valid(&t, &outline(&t, &edges)));
         edges[0] = vec![vec2(0., 0.), vec2(0.8, 0.3), vec2(0.2, 0.3), vec2(1., 0.)];
         assert!(!is_valid(&t, &outline(&t, &edges)));
+    }
+
+    /// 100 points per tiling unit, as on a canvas.
+    const VIEW: Affine2 = Affine2::from_cols(vec2(100., 0.), vec2(0., 100.), Vec2::ZERO);
+
+    /// Pressing on a segment inserts a node, dragging moves it, removing it restores the edge.
+    #[test]
+    fn grab_drag_remove() {
+        let t = ih(1);
+        let mut edges = default_edges(&t);
+        let first = t.parts().next().unwrap();
+        let on_segment = (VIEW * first.transform()).transform_point2(vec2(0.5, 0.0));
+        let grip = grab(&t, &mut edges, VIEW, on_segment, 8.0).expect("a segment");
+        assert_eq!((grip.idx, edges[grip.id].len()), (1, 3));
+        let to = on_segment + vec2(0.0, 20.0);
+        drag(&t, &mut edges, VIEW, grip, to);
+        assert_eq!(node_at(&t, &edges, VIEW, to, 8.0), Some(grip));
+        assert!(is_valid(&t, &outline(&t, &edges)));
+        assert!(remove(&t, &mut edges, VIEW, to, 8.0));
+        assert_eq!(edges, default_edges(&t));
+    }
+
+    /// Tiling vertices and S midpoints are fixed: a press there takes hold of nothing.
+    #[test]
+    fn fixed_points_are_not_editable() {
+        let t = ih(4);
+        let mut edges = default_edges(&t);
+        let s_mids = t.parts().filter(|s| s.shape() == EdgeShape::S);
+        let s_mids = s_mids.map(|s| (VIEW * s.transform()).transform_point2(Vec2::X));
+        let vertices = t.vertices().iter().map(|&v| VIEW.transform_point2(v));
+        for p in vertices.chain(s_mids) {
+            assert_eq!(grab(&t, &mut edges, VIEW, p, 8.0), None, "{p}");
+        }
+        assert_eq!(edges, default_edges(&t));
+    }
+
+    /// The midpoint of a U edge moves along the perpendicular bisector only.
+    #[test]
+    fn u_midpoint_stays_on_bisector() {
+        let t = ih(12);
+        let mut edges = default_edges(&t);
+        let u = t
+            .parts()
+            .find(|s| s.shape() == EdgeShape::U && !s.second())
+            .unwrap();
+        let mid = (VIEW * u.transform()).transform_point2(Vec2::X);
+        let grip = grab(&t, &mut edges, VIEW, mid, 8.0).expect("the U midpoint");
+        assert!(grip.u_mid);
+        drag(&t, &mut edges, VIEW, grip, mid + vec2(15.0, 25.0));
+        let end = *edges[grip.id].last().unwrap();
+        assert!(end.x == 1.0 && end.y != 0.0, "{end}");
+        // it cannot be removed either
+        let at = (VIEW * u.transform()).transform_point2(end);
+        assert!(!remove(&t, &mut edges, VIEW, at, 8.0));
+        assert_eq!(edges[grip.id].len(), 2);
     }
 }

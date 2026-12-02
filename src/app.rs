@@ -1,3 +1,4 @@
+use crate::editor::Editor;
 use crate::interface;
 use crate::prototile::{self, Edges};
 use crate::render::{Palette, TilingView};
@@ -12,14 +13,13 @@ pub struct App {
     pub tiling: IsohedralTiling,
     pub edges: Edges,
     pub view: TilingView,
+    pub editor: Editor,
     pub set_params: bool,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.colorix.set_animator(ui);
-        interface::draw_interface(self, ui);
-
         let tokens = self.colorix.animator.animated_tokens;
         let palette = Palette {
             tiles: [
@@ -29,6 +29,10 @@ impl eframe::App for App {
             ],
             line: tokens.low_contrast_text(),
         };
+
+        interface::draw_interface(self, ui);
+        (self.editor).show(ui, &self.tiling, &mut self.edges, palette.tiles[0]);
+
         let outline = prototile::outline(&self.tiling, &self.edges);
         let valid = prototile::is_valid(&self.tiling, &outline);
         self.view.show(ui, &self.tiling, outline, valid, &palette);

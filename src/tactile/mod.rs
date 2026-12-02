@@ -6,4 +6,4 @@ mod iterators;
 mod tiling;
 
 pub use data::get_tiling_type;
-pub use tiling::IsohedralTiling;
+pub use tiling::{EdgeShape, IsohedralTiling};

@@ -1,4 +1,5 @@
 mod app;
+mod editor;
 mod geom;
 mod interface;
 mod prototile;

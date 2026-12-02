@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::render::Notice;
 use eframe::egui;
 use egui_colors::utils;
 use rand::{RngExt, rng};
@@ -33,9 +34,13 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
             if changed {
                 app.tiling.set_parameters(&params);
             }
-            if let Some(hidden) = app.view.hidden {
+            if let Some(notice) = app.view.notice {
                 ui.add_space(5.);
-                ui.colored_label(ui.visuals().error_fg_color, hidden.to_string());
+                let colour = match notice {
+                    Notice::Overlap => ui.visuals().warn_fg_color,
+                    Notice::TooMany(_) => ui.visuals().error_fg_color,
+                };
+                ui.colored_label(colour, notice.to_string());
             }
             let mut rng = rng();
             if ui.button("Random theme").clicked() {

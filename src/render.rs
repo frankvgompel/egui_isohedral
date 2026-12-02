@@ -23,20 +23,20 @@ pub struct Palette {
     pub line: Color32,
 }
 
-/// Why the tiling is not drawn.
+/// What the controls should mention about the tiling view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hidden {
-    /// The prototile crosses itself, so the tiles would overlap.
-    Invalid,
-    /// The visible area would need about this many tiles, more than `MAX_TILES`.
+pub enum Notice {
+    /// The prototile crosses itself, so copies overlap: drawn, but not a true tiling.
+    Overlap,
+    /// The visible area would need about this many tiles, more than `MAX_TILES`: not drawn.
     TooMany(usize),
 }
 
-impl std::fmt::Display for Hidden {
+impl std::fmt::Display for Notice {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Hidden::Invalid => write!(f, "Invalid prototile: the tiles would overlap"),
-            Hidden::TooMany(n) => write!(f, "Too many tiles to draw (~{n}), zoom in"),
+            Notice::Overlap => write!(f, "The tiles overlap: not a true tiling"),
+            Notice::TooMany(n) => write!(f, "Too many tiles to draw (~{n}), zoom in"),
         }
     }
 }
@@ -47,13 +47,13 @@ pub struct TilingView {
     /// Visible part of the scene, kept between frames.
     scene_rect: Option<Rect>,
     mesh: TileMesh,
-    /// Why the tiling was not drawn in the last frame, if it wasn't.
-    pub hidden: Option<Hidden>,
+    /// What to mention about the last frame, if anything.
+    pub notice: Option<Notice>,
 }
 
 impl TilingView {
-    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`;
-    /// an invalid prototile (see `prototile::is_valid`) is not drawn.
+    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`. An invalid
+    /// prototile (see `prototile::is_valid`) is drawn as well, with a notice that tiles overlap.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -65,28 +65,25 @@ impl TilingView {
         // first frame: zoom 1 with the tiling origin in the centre
         let scene_rect = (self.scene_rect)
             .get_or_insert_with(|| Rect::from_center_size(Pos2::ZERO, ui.available_size()));
-        let hidden = egui::Scene::new()
+        let notice = egui::Scene::new()
             .zoom_range(0.1..=10.0)
             .show(ui, scene_rect, |ui| {
-                if !valid {
-                    return Some(Hidden::Invalid);
-                }
                 let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
                 let zoom = to_screen.map_or(1.0, |t| t.scaling);
                 self.mesh.update(outline, zoom);
                 let (min, max) = match region(tiling, &self.mesh.outline, ui.clip_rect()) {
                     Ok(bounds) => bounds,
-                    Err(estimate) => return Some(Hidden::TooMany(estimate)),
+                    Err(estimate) => return Some(Notice::TooMany(estimate)),
                 };
                 let to_scene = Affine2::from_scale(Vec2::splat(UNIT));
                 for mesh in self.mesh.instances(tiling, min, max, to_scene, palette) {
                     ui.painter().add(Shape::mesh(mesh));
                 }
-                None
+                (!valid).then_some(Notice::Overlap)
             })
             .inner;
-        if hidden != self.hidden {
-            self.hidden = hidden;
+        if notice != self.notice {
+            self.notice = notice;
             ui.ctx().request_repaint(); // the controls already showed the old state this frame
         }
     }
@@ -125,7 +122,7 @@ type Buffers = VertexBuffers<Vec2, u32>;
 
 /// The prototile tessellated in tiling units; rebuilt only when its input changes.
 #[derive(Default)]
-struct TileMesh {
+pub struct TileMesh {
     outline: Vec<Vec2>,
     /// Zoom the outline stroke was built for.
     zoom: f32,
@@ -134,7 +131,8 @@ struct TileMesh {
 }
 
 impl TileMesh {
-    fn update(&mut self, outline: Vec<Vec2>, zoom: f32) {
+    /// Rebuilds the fill and the outline stroke if the outline or the zoom changed.
+    pub fn update(&mut self, outline: Vec<Vec2>, zoom: f32) {
         if outline == self.outline && zoom == self.zoom {
             return;
         }
@@ -163,6 +161,13 @@ impl TileMesh {
         }
         self.outline = outline;
         self.zoom = zoom;
+    }
+
+    /// One copy of the fill, mapped by `m` from tiling units to points.
+    pub fn fill_mesh(&self, m: Affine2, color: Color32) -> Mesh {
+        let mut mesh = Mesh::default();
+        push(&mut mesh, &self.fill, m, color);
+        mesh
     }
 
     /// All tiles in the region `min..max` (tiling units) as two meshes in scene points:
