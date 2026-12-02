@@ -1,8 +1,9 @@
 //! The prototile editor (tactile-js: the editor box of the interactive demo). Drag a node to
-//! move it, drag a segment to insert a node, right-click (shift-click, long touch) to delete one.
+//! move it, drag an edge to insert a node, right-click (shift-click, long touch) to delete one.
+//! Edges are drawn as the curves through their nodes.
 
 use crate::geom::{Affine2, Vec2, vec2};
-use crate::prototile::{self, Edges, Grip};
+use crate::prototile::{self, Edges, Grip, SEGMENTS};
 use crate::render::TileMesh;
 use crate::tactile::{EdgeShape, IsohedralTiling};
 use eframe::egui::{self, Align2, Color32, CursorIcon, PointerButton, Pos2, Sense, Stroke, Ui};
@@ -39,9 +40,22 @@ impl Editor {
             .show(ctx, |ui| {
                 self.canvas(ui, tiling, edges, fill);
                 ui.weak("Drag a node or a line; right-click deletes a node");
-                if ui.button("Straight edges").clicked() {
-                    *edges = prototile::default_edges(tiling);
-                }
+                let bendable =
+                    (0..tiling.num_edge_shapes()).any(|id| tiling.edge_shape(id) != EdgeShape::I);
+                ui.horizontal(|ui| {
+                    let new = ui.add_enabled(bendable, egui::Button::new("New edges"));
+                    if new
+                        .on_disabled_hover_text(
+                            "This type has only I edges, and those stay straight",
+                        )
+                        .clicked()
+                    {
+                        *edges = prototile::curved_edges(tiling, &mut rand::rng());
+                    }
+                    if ui.button("Straight edges").clicked() {
+                        *edges = prototile::default_edges(tiling);
+                    }
+                });
             });
     }
 
@@ -49,8 +63,10 @@ impl Editor {
         let (response, painter) =
             ui.allocate_painter(egui::vec2(SIZE, SIZE), Sense::click_and_drag());
         // the fit follows the tile, except while dragging: then the node stays under the pointer
-        let fit =
-            (self.drag).map_or_else(|| fit(&prototile::outline(tiling, edges)), |(_, fit)| fit);
+        let fit = (self.drag).map_or_else(
+            || fit(&prototile::outline(tiling, edges, SEGMENTS)),
+            |(_, fit)| fit,
+        );
         let view = Affine2::from_translation(v(response.rect.min)) * fit;
 
         if response.drag_started_by(PointerButton::Primary) {
@@ -86,7 +102,7 @@ impl Editor {
         }
 
         // the tile, tinted when its copies overlap
-        let outline = prototile::outline(tiling, edges);
+        let outline = prototile::outline(tiling, edges, SEGMENTS);
         let fill = if prototile::is_valid(tiling, &outline) {
             fill
         } else {
@@ -100,8 +116,9 @@ impl Editor {
             ui.visuals().strong_text_color(),
             ui.visuals().weak_text_color(),
         );
+        let curves = prototile::curves(tiling, edges, SEGMENTS);
         for s in tiling.parts() {
-            let (m, ej) = (view * s.transform(), &edges[s.id()]);
+            let (m, ej) = (view * s.transform(), &curves[s.id()]);
             let line = ej.iter().map(|&q| pos(m.transform_point2(q))).collect();
             let colour = if s.shape() == EdgeShape::I {
                 weak

@@ -2,6 +2,7 @@
 //! shown in an `egui::Scene` for panning and zooming.
 
 use crate::geom::{Affine2, Vec2, vec2};
+use crate::prototile;
 use crate::tactile::IsohedralTiling;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rangef, Rect, Shape, Ui, epaint::Vertex};
 use lyon::math::point;
@@ -15,8 +16,9 @@ use lyon::tessellation::{
 const UNIT: f32 = 100.0;
 /// Outline width in screen points at zoom 1 and above; zoomed out, lines shrink with the tiles.
 const LINE_PX: f32 = 5.0;
-/// Above this estimated number of tiles nothing is drawn.
-const MAX_TILES: f32 = 20_000.0;
+/// Above this estimated number of vertices (all fills and outlines) nothing is drawn: about
+/// 20 000 tiles with straight edges, fewer with curved ones.
+const MAX_VERTICES: f32 = 1_000_000.0;
 /// Zoom limits of the view.
 const ZOOM_RANGE: Rangef = Rangef {
     min: 0.1,
@@ -33,7 +35,8 @@ pub struct Palette {
 pub enum Notice {
     /// The prototile crosses itself, so copies overlap: drawn, but not a true tiling.
     Overlap,
-    /// The visible area would need about this many tiles, more than `MAX_TILES`: not drawn.
+    /// The visible area would need about this many tiles, with more than `MAX_VERTICES`
+    /// vertices: not drawn.
     TooMany(usize),
 }
 
@@ -57,13 +60,14 @@ pub struct TilingView {
 }
 
 impl TilingView {
-    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`. An invalid
-    /// prototile (see `prototile::is_valid`) is drawn as well, with a notice that tiles overlap.
+    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`, with curved
+    /// edges flattened for the zoom. An invalid prototile (see `prototile::is_valid`) is drawn
+    /// as well, with a notice that tiles overlap.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         tiling: &IsohedralTiling,
-        outline: Vec<Vec2>,
+        edges: &[Vec<Vec2>],
         valid: bool,
         palette: &Palette,
     ) {
@@ -75,15 +79,17 @@ impl TilingView {
             .show(ui, scene_rect, |ui| {
                 let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
                 let zoom = to_screen.map_or(1.0, |t| t.scaling);
+                let outline = prototile::outline(tiling, edges, segments(zoom));
                 self.mesh.update(outline, zoom);
-                let (min, max) = match region(tiling, &self.mesh.outline, ui.clip_rect()) {
+                let max_tiles = MAX_VERTICES / self.mesh.vertices().max(1) as f32;
+                let visible = ui.clip_rect();
+                let (min, max) = match region(tiling, &self.mesh.outline, visible, max_tiles) {
                     Ok(bounds) => bounds,
                     Err(estimate) => return Some(Notice::TooMany(estimate)),
                 };
                 let to_scene = Affine2::from_scale(Vec2::splat(UNIT));
-                for mesh in self.mesh.instances(tiling, min, max, to_scene, palette) {
-                    ui.painter().add(Shape::mesh(mesh));
-                }
+                let tiles = self.mesh.instances(tiling, min, max, to_scene, palette);
+                ui.painter().add(Shape::mesh(tiles));
                 (!valid).then_some(Notice::Overlap)
             })
             .inner;
@@ -102,12 +108,19 @@ impl TilingView {
     }
 }
 
+/// Segments per span of a curved edge at `zoom`: four at zoom 1, where a span is a few
+/// dozen points long, and in step with the size of a tile on screen.
+fn segments(zoom: f32) -> usize {
+    ((4.0 * zoom).round() as usize).clamp(2, 32)
+}
+
 /// Region (tiling units) whose tiles cover `visible` (scene points), widened by the reach of a
-/// tile plus one lattice cell; or the estimated number of tiles if that exceeds `MAX_TILES`.
+/// tile plus one lattice cell; or the estimated number of tiles if that exceeds `max_tiles`.
 fn region(
     tiling: &IsohedralTiling,
     outline: &[Vec2],
     visible: Rect,
+    max_tiles: f32,
 ) -> Result<(Vec2, Vec2), usize> {
     let (t1, t2) = (*tiling.t1(), *tiling.t2());
     let margin = reach(tiling, outline) + t1.length() + t2.length();
@@ -115,7 +128,7 @@ fn region(
     let max = vec2(visible.max.x, visible.max.y) / UNIT + margin;
     let size = max - min;
     let estimate = size.x * size.y / t1.perp_dot(t2).abs() * tiling.num_aspects() as f32;
-    if estimate > MAX_TILES || estimate.is_nan() {
+    if estimate > max_tiles || estimate.is_nan() {
         return Err(estimate.min(1e9) as usize);
     }
     Ok((min, max))
@@ -176,6 +189,11 @@ impl TileMesh {
         self.zoom = zoom;
     }
 
+    /// Vertices of one tile: fill and outline.
+    fn vertices(&self) -> usize {
+        self.fill.vertices.len() + self.line.vertices.len()
+    }
+
     /// One copy of the fill, mapped by `m` from tiling units to points.
     pub fn fill_mesh(&self, m: Affine2, color: Color32) -> Mesh {
         let mut mesh = Mesh::default();
@@ -183,8 +201,9 @@ impl TileMesh {
         mesh
     }
 
-    /// All tiles in the region `min..max` (tiling units) as two meshes in scene points:
-    /// first all fills, then all outlines on top.
+    /// All tiles in the region `min..max` (tiling units) as one mesh in scene points, stacked
+    /// tile by tile: its fill, then its outline. Where copies overlap, a later tile covers an
+    /// earlier one like a paper cut-out; in a true tiling every edge still ends up whole.
     fn instances(
         &self,
         tiling: &IsohedralTiling,
@@ -192,15 +211,15 @@ impl TileMesh {
         max: Vec2,
         to_scene: Affine2,
         palette: &Palette,
-    ) -> [Mesh; 2] {
-        let (mut fills, mut lines) = (Mesh::default(), Mesh::default());
+    ) -> Mesh {
+        let mut mesh = Mesh::default();
         for tile in tiling.fill_region(min.x, min.y, max.x, max.y).iter() {
             let m = to_scene * tile.transform;
             let colour = palette.tiles[tiling.colour(tile.t1, tile.t2, tile.aspect)];
-            push(&mut fills, &self.fill, m, colour);
-            push(&mut lines, &self.line, m, palette.line);
+            push(&mut mesh, &self.fill, m, colour);
+            push(&mut mesh, &self.line, m, palette.line);
         }
-        [fills, lines]
+        mesh
     }
 }
 
@@ -235,20 +254,9 @@ fn to_vec2(p: lyon::math::Point) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::prototile::{default_edges, outline};
+    use crate::geom::inside;
+    use crate::prototile::{SEGMENTS, default_edges, outline};
     use crate::tactile::get_tiling_type;
-
-    /// Even-odd point-in-polygon test.
-    fn inside(p: Vec2, poly: &[Vec2]) -> bool {
-        let mut c = false;
-        for (i, &a) in poly.iter().enumerate() {
-            let b = poly[(i + 1) % poly.len()];
-            if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
-                c = !c;
-            }
-        }
-        c
-    }
 
     /// The tiles of `region` leave no gaps along the border of the visible rectangle, for every
     /// tiling type, both around the origin and in a panned, zoomed-out view.
@@ -260,9 +268,9 @@ mod tests {
         ];
         for n in 0..81 {
             let t = IsohedralTiling::new(get_tiling_type(n));
-            let o = outline(&t, &default_edges(&t));
+            let o = outline(&t, &default_edges(&t), SEGMENTS);
             for visible in views {
-                let (min, max) = region(&t, &o, visible).expect("default tilings fit");
+                let (min, max) = region(&t, &o, visible, f32::INFINITY).expect("no limit");
                 let tiles: Vec<Vec<Vec2>> = t
                     .fill_region(min.x, min.y, max.x, max.y)
                     .iter()
@@ -297,9 +305,12 @@ mod tests {
         let mut t = IsohedralTiling::new(get_tiling_type(61));
         assert_eq!(t.tiling_type().to_string(), "IH68");
         t.set_parameters(&[0.2365, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        let o = outline(&t, &default_edges(&t));
+        let o = outline(&t, &default_edges(&t), SEGMENTS);
+        let mut mesh = TileMesh::default();
+        mesh.update(o.clone(), 1.0);
+        let max_tiles = MAX_VERTICES / mesh.vertices() as f32;
         let visible = Rect::from_center_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0));
-        assert!(matches!(region(&t, &o, visible), Err(n) if n > MAX_TILES as usize));
+        assert!(matches!(region(&t, &o, visible, max_tiles), Err(n) if n as f32 > max_tiles));
     }
 
     /// `zoom` scales the view about its centre, and the scene keeps the zoom within
@@ -308,7 +319,7 @@ mod tests {
     fn zoom_keeps_the_centre_and_the_range() {
         let ctx = egui::Context::default();
         let t = IsohedralTiling::new(get_tiling_type(0));
-        let o = outline(&t, &default_edges(&t));
+        let edges = default_edges(&t);
         let palette = Palette {
             tiles: [Color32::GRAY; 3],
             line: Color32::BLACK,
@@ -319,7 +330,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| view.show(ui, &t, o.clone(), true, &palette));
+            crate::app::run_frame(&ctx, input, |ui| view.show(ui, &t, &edges, true, &palette));
             (view.scene_rect.expect("set by show"), view.mesh.zoom)
         };
         let (start, zoom) = frame(&mut view);
@@ -334,13 +345,42 @@ mod tests {
         assert!((frame(&mut view).1 - ZOOM_RANGE.min).abs() < 1e-4);
     }
 
+    /// Tiles are stacked: each tile's fill, then its outline, before the next tile.
+    #[test]
+    fn tiles_are_stacked() {
+        let t = IsohedralTiling::new(get_tiling_type(0));
+        let mut mesh = TileMesh::default();
+        mesh.update(outline(&t, &default_edges(&t), SEGMENTS), 1.0);
+        let palette = Palette {
+            tiles: [Color32::RED; 3],
+            line: Color32::BLACK,
+        };
+        let tiles = mesh.instances(
+            &t,
+            Vec2::ZERO,
+            Vec2::splat(3.0),
+            Affine2::IDENTITY,
+            &palette,
+        );
+        let (fill, line) = (mesh.fill.vertices.len(), mesh.line.vertices.len());
+        assert!(tiles.vertices.len() >= 2 * (fill + line));
+        for (i, v) in tiles.vertices.iter().enumerate() {
+            let colour = if i % (fill + line) < fill {
+                Color32::RED
+            } else {
+                Color32::BLACK
+            };
+            assert_eq!(v.color, colour, "vertex {i}");
+        }
+    }
+
     /// Every prototile tessellates into a non-empty fill and outline.
     #[test]
     fn every_prototile_tessellates() {
         for n in 0..81 {
             let t = IsohedralTiling::new(get_tiling_type(n));
             let mut mesh = TileMesh::default();
-            mesh.update(outline(&t, &default_edges(&t)), 1.0);
+            mesh.update(outline(&t, &default_edges(&t), SEGMENTS), 1.0);
             assert!(
                 !mesh.fill.indices.is_empty() && !mesh.line.indices.is_empty(),
                 "{}",

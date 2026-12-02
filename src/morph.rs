@@ -140,7 +140,7 @@ mod tests {
                 time: Some(time),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| morph.step(ui, colorix, tiling));
+            crate::app::run_frame(&ctx, input, |ui| morph.step(ui, colorix, tiling));
         };
         frame(&colorix, &mut tiling, &mut morph);
         colorix.update_theme(&ctx, utils::WARM);

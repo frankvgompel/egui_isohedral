@@ -86,6 +86,11 @@ const TOUCH: f32 = 1e-5;
 
 /// Whether two segments cross or touch.
 fn segments_meet((a, b): (Vec2, Vec2), (c, d): (Vec2, Vec2)) -> bool {
+    // most pairs are far apart: compare bounding boxes first
+    let gap = |lo: Vec2, hi: Vec2| lo.cmpgt(hi + Vec2::splat(TOUCH)).any();
+    if gap(a.min(b), c.max(d)) || gap(c.min(d), a.max(b)) {
+        return false;
+    }
     let crosses = (d - c).perp_dot(a - c) * (d - c).perp_dot(b - c) < 0.0
         && (b - a).perp_dot(c - a) * (b - a).perp_dot(d - a) < 0.0;
     let touches = [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
@@ -94,9 +99,84 @@ fn segments_meet((a, b): (Vec2, Vec2), (c, d): (Vec2, Vec2)) -> bool {
     crosses || touches
 }
 
+/// Centripetal Catmull-Rom curve through `knots` (at least two), flattened to `n` segments
+/// per span between two knots; the ends continue through mirrored phantom knots. Knot `k`
+/// is hit exactly, at index `k * n`. Reversed knots give the reversed curve, and a
+/// similarity that moves the knots moves the curve along.
+pub fn catmull_rom(knots: &[Vec2], n: usize) -> Vec<Vec2> {
+    let last = knots.len() as isize - 1;
+    let knot = |i: isize| match i {
+        -1 => 2.0 * knots[0] - knots[1],
+        i if i > last => 2.0 * knots[last as usize] - knots[last as usize - 1],
+        i => knots[i as usize],
+    };
+    let mut curve = vec![knots[0]];
+    for i in 0..last {
+        let [p0, p1, p2, p3] = [knot(i - 1), knot(i), knot(i + 1), knot(i + 2)];
+        // centripetal: the parameter steps are the square roots of the knot distances
+        let [d0, d1, d2] =
+            [(p0, p1), (p1, p2), (p2, p3)].map(|(a, b)| a.distance(b).sqrt().max(1e-6));
+        let m1 = ((p1 - p0) / d0 - (p2 - p0) / (d0 + d1) + (p2 - p1) / d1) * d1;
+        let m2 = ((p2 - p1) / d1 - (p3 - p1) / (d1 + d2) + (p3 - p2) / d2) * d1;
+        curve.extend((1..=n).map(|k| {
+            // cubic Hermite from p1 to p2 with tangents m1 and m2
+            let t = k as f32 / n as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            p1 * (2.0 * t3 - 3.0 * t2 + 1.0)
+                + m1 * (t3 - 2.0 * t2 + t)
+                + p2 * (3.0 * t2 - 2.0 * t3)
+                + m2 * (t3 - t2)
+        }));
+    }
+    curve
+}
+
+/// Even-odd point-in-polygon test.
+#[cfg(test)]
+pub fn inside(p: Vec2, poly: &[Vec2]) -> bool {
+    let mut c = false;
+    for (i, &a) in poly.iter().enumerate() {
+        let b = poly[(i + 1) % poly.len()];
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            c = !c;
+        }
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The curve hits every knot, reversed knots give the reversed curve, and a similarity
+    /// moves the curve along.
+    #[test]
+    fn catmull_rom_through_knots() {
+        let knots = [vec2(0., 0.), vec2(0.3, 0.4), vec2(0.35, -0.2), vec2(1., 0.)];
+        let curve = catmull_rom(&knots, 8);
+        assert_eq!(curve.len(), 3 * 8 + 1);
+        for (k, &knot) in knots.iter().enumerate() {
+            assert_eq!(curve[k * 8], knot);
+        }
+        let reversed: Vec<Vec2> = knots.iter().rev().copied().collect();
+        let back = catmull_rom(&reversed, 8);
+        assert!(
+            curve
+                .iter()
+                .rev()
+                .zip(&back)
+                .all(|(a, b)| a.abs_diff_eq(*b, 1e-5))
+        );
+        let m = Affine2::from_scale_angle_translation(Vec2::splat(2.5), 0.7, vec2(3., -1.));
+        let moved: Vec<Vec2> = knots.iter().map(|&p| m.transform_point2(p)).collect();
+        let along = catmull_rom(&moved, 8);
+        assert!(
+            curve
+                .iter()
+                .zip(&along)
+                .all(|(&a, b)| m.transform_point2(a).abs_diff_eq(*b, 1e-4))
+        );
+    }
 
     #[test]
     fn simple_polygons() {

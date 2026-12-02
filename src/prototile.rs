@@ -1,26 +1,130 @@
-//! The prototile: canonical edge shapes, the outline derived from them, and the edits of the
-//! editor (grab, drag, remove) as pure functions.
+//! The prototile: canonical edge shapes, the curves and the outline derived from them, and
+//! the edits of the editor (grab, drag, remove) as pure functions.
 
-use crate::geom::{Affine2, Vec2, dist_to_segment, is_simple, vec2};
+use crate::geom::{Affine2, TSPI_S, TSPI_U, Vec2, catmull_rom, dist_to_segment, is_simple, vec2};
 use crate::tactile::{EdgeShape, IsohedralTiling};
+use rand::RngExt;
 
-/// Canonical edge shapes, indexed by edge-shape id. Each is a polyline from (0, 0) to (1, 0);
-/// the first half of a U edge may end at (1, y).
+/// Canonical edge shapes, indexed by edge-shape id. Each is a list of knots from (0, 0) to
+/// (1, 0); the first half of a U edge may end at (1, y). See `curves` for what is drawn.
 pub type Edges = Vec<Vec<Vec2>>;
+
+/// Segments per span between two knots of a curved edge, in the editor and at zoom 1.
+pub const SEGMENTS: usize = 8;
+/// Largest offset of a knot from the straight edge in `curved_edges`, in edge lengths.
+const BEND: f32 = 0.3;
 
 /// Straight edges for every edge shape of `tiling`.
 pub fn default_edges(tiling: &IsohedralTiling) -> Edges {
     vec![vec![Vec2::ZERO, Vec2::X]; tiling.num_edge_shapes()]
 }
 
-/// The prototile outline in tiling coordinates (tactile-js: `cacheTileShape`).
+/// Curved edges for a fresh tiling type, after the autodemo of tactile-js but with knots
+/// instead of Bézier control points: two knots on a J edge, one on the canonical half of an
+/// S edge, one plus the height of the midpoint on a U edge; I edges stay straight. The bend
+/// halves until the prototile is valid.
+pub fn curved_edges(tiling: &IsohedralTiling, rng: &mut impl RngExt) -> Edges {
+    let shapes: Vec<[f32; 4]> = (0..tiling.num_edge_shapes())
+        .map(|_| std::array::from_fn(|_| rng.random_range(-1.0..1.0)))
+        .collect();
+    let shaped = |bend: f32| -> Edges {
+        (shapes.iter().enumerate())
+            .map(|(id, r)| match tiling.edge_shape(id) {
+                EdgeShape::I => vec![Vec2::ZERO, Vec2::X],
+                EdgeShape::J => vec![
+                    Vec2::ZERO,
+                    vec2(0.33 + 0.1 * r[0], bend * r[1]),
+                    vec2(0.67 + 0.1 * r[2], bend * r[3]),
+                    Vec2::X,
+                ],
+                // a canonical half is drawn at half size
+                EdgeShape::S => vec![
+                    Vec2::ZERO,
+                    vec2(0.5 + 0.2 * r[0], 2.0 * bend * r[1]),
+                    Vec2::X,
+                ],
+                EdgeShape::U => vec![
+                    Vec2::ZERO,
+                    vec2(0.5 + 0.2 * r[0], 2.0 * bend * r[1]),
+                    vec2(1.0, 2.0 * bend * r[2]),
+                ],
+            })
+            .collect()
+    };
+    let mut bend = BEND;
+    while bend > 0.01 {
+        let curved = shaped(bend);
+        if is_valid(tiling, &outline(tiling, &curved, SEGMENTS)) {
+            return curved;
+        }
+        bend *= 0.5;
+    }
+    default_edges(tiling)
+}
+
+/// The edge shapes as drawn: a centripetal Catmull-Rom curve through the knots of every edge
+/// shape that is not straight, flattened to `segments` per span between two knots. A U or S
+/// shape is curved as a whole edge, both halves together, so it stays symmetric and smooth
+/// through its midpoint; like `edges`, the result holds its canonical half.
+pub fn curves(tiling: &IsohedralTiling, edges: &[Vec<Vec2>], segments: usize) -> Edges {
+    let curve = |(id, knots): (usize, &Vec<Vec2>)| {
+        let halves = match tiling.edge_shape(id) {
+            EdgeShape::U => Some(&TSPI_U),
+            EdgeShape::S => Some(&TSPI_S),
+            _ => None,
+        };
+        let Some([first, second]) = halves else {
+            return if straight(knots) {
+                knots.clone()
+            } else {
+                catmull_rom(knots, segments)
+            };
+        };
+        // the whole edge: the half, then its image in the second half back to (1, 0)
+        let back = knots
+            .iter()
+            .rev()
+            .skip(1)
+            .map(|&p| second.transform_point2(p));
+        let whole: Vec<Vec2> = knots
+            .iter()
+            .map(|&p| first.transform_point2(p))
+            .chain(back)
+            .collect();
+        if straight(&whole) {
+            return knots.clone();
+        }
+        let to_half = first.inverse();
+        catmull_rom(&whole, segments)[..=(knots.len() - 1) * segments]
+            .iter()
+            .map(|&p| to_half.transform_point2(p))
+            .collect()
+    };
+    edges.iter().enumerate().map(curve).collect()
+}
+
+/// Whether all knots lie on the line through the first and the last.
+fn straight(knots: &[Vec2]) -> bool {
+    let (a, b) = (knots[0], knots[knots.len() - 1]);
+    (knots.iter()).all(|&p| (b - a).perp_dot(p - a).abs() < 1e-6)
+}
+
+/// The stretch of `curve` (from `curves` with `SEGMENTS`) between knots `j` and `j + 1`.
+fn span(curve: &[Vec2], knots: usize, j: usize) -> &[Vec2] {
+    let step = if curve.len() == knots { 1 } else { SEGMENTS };
+    &curve[j * step..=(j + 1) * step]
+}
+
+/// The prototile outline in tiling coordinates, with curved edges flattened to `segments` per
+/// span (tactile-js: `cacheTileShape`).
 ///
 /// Walks `parts()`, so U and S edges are built from their canonical half. Every part
 /// contributes its points except the one it shares with the previous part.
-pub fn outline(tiling: &IsohedralTiling, edges: &[Vec<Vec2>]) -> Vec<Vec2> {
+pub fn outline(tiling: &IsohedralTiling, edges: &[Vec<Vec2>], segments: usize) -> Vec<Vec2> {
+    let curves = curves(tiling, edges, segments);
     let mut out = Vec::new();
     for part in tiling.parts() {
-        let (m, ej) = (part.transform(), &edges[part.id()]);
+        let (m, ej) = (part.transform(), &curves[part.id()]);
         let to_tile = |p: &Vec2| m.transform_point2(*p);
         if part.reversed() {
             out.extend(ej[..ej.len() - 1].iter().rev().map(to_tile));
@@ -77,8 +181,9 @@ pub fn node_at(
     nearest(nodes, r)
 }
 
-/// The segment nearest to `p` within `r`, as the grip a node inserted there gets. Nothing
-/// near a fixed point (a tiling vertex or the midpoint of an S edge).
+/// The stretch of drawn edge between two nodes nearest to `p` within `r`, as the grip a node
+/// inserted there gets. Nothing near a fixed point (a tiling vertex or the midpoint of an S
+/// edge).
 pub fn segment_at(
     tiling: &IsohedralTiling,
     edges: &[Vec<Vec2>],
@@ -89,25 +194,26 @@ pub fn segment_at(
     if fixed_points(tiling, edges, view).any(|q| q.distance(p) < r) {
         return None;
     }
-    let segments = editable(tiling).flat_map(|(part, m, id, _)| {
-        let m = view * m;
-        edges[id].windows(2).enumerate().map(move |(i, s)| {
+    let curves = &curves(tiling, edges, SEGMENTS);
+    let spans = editable(tiling).flat_map(|(part, m, id, _)| {
+        let (m, knots) = (view * m, edges[id].len());
+        (0..knots - 1).map(move |j| {
             let grip = Grip {
                 part,
                 id,
-                idx: i + 1,
+                idx: j + 1,
                 u_mid: false,
             };
-            (
-                dist_to_segment(p, m.transform_point2(s[0]), m.transform_point2(s[1])),
-                grip,
-            )
+            let d = (span(&curves[id], knots, j).windows(2))
+                .map(|s| dist_to_segment(p, m.transform_point2(s[0]), m.transform_point2(s[1])))
+                .fold(f32::INFINITY, f32::min);
+            (d, grip)
         })
     });
-    nearest(segments, r)
+    nearest(spans, r)
 }
 
-/// Takes hold of the node at `p`, or inserts one on the segment at `p` (tactile-js: `startEdit`).
+/// Takes hold of the node at `p`, or inserts one on the edge at `p` (tactile-js: `startEdit`).
 pub fn grab(
     tiling: &IsohedralTiling,
     edges: &mut [Vec<Vec2>],
@@ -199,8 +305,9 @@ fn nearest<T>(candidates: impl Iterator<Item = (f32, T)>, r: f32) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::vec2;
+    use crate::geom::{inside, vec2};
     use crate::tactile::get_tiling_type;
+    use rand::{SeedableRng, rngs::SmallRng};
 
     /// Tiling type by its IH number.
     fn ih(n: usize) -> IsohedralTiling {
@@ -225,7 +332,7 @@ mod tests {
     fn straight_outline_runs_through_vertices() {
         for n in 0..81 {
             let t = IsohedralTiling::new(get_tiling_type(n));
-            let o = outline(&t, &default_edges(&t));
+            let o = outline(&t, &default_edges(&t), SEGMENTS);
             let v = t.vertices();
             let mut k = 0;
             for (i, &a) in v.iter().enumerate() {
@@ -284,7 +391,7 @@ mod tests {
         for n in 0..81 {
             let t = IsohedralTiling::new(get_tiling_type(n));
             assert!(
-                is_valid(&t, &outline(&t, &default_edges(&t))),
+                is_valid(&t, &outline(&t, &default_edges(&t), SEGMENTS)),
                 "{}",
                 t.tiling_type()
             );
@@ -295,7 +402,7 @@ mod tests {
     /// to a segment at (0.5, 0.5, 0.5).
     #[test]
     fn overlapping_prototiles_are_invalid() {
-        let valid = |t: &IsohedralTiling| is_valid(t, &outline(t, &default_edges(t)));
+        let valid = |t: &IsohedralTiling| is_valid(t, &outline(t, &default_edges(t), SEGMENTS));
         assert!(valid(&with_params(ih(30), &[0.45])));
         assert!(!valid(&with_params(ih(30), &[0.5137])));
         assert!(!valid(&with_params(ih(51), &[0.5, 0.5, 0.5])));
@@ -307,9 +414,108 @@ mod tests {
         let t = ih(1);
         let mut edges = default_edges(&t);
         edges[0] = vec![vec2(0., 0.), vec2(0.5, 0.2), vec2(1., 0.)];
-        assert!(is_valid(&t, &outline(&t, &edges)));
+        assert!(is_valid(&t, &outline(&t, &edges, SEGMENTS)));
         edges[0] = vec![vec2(0., 0.), vec2(0.8, 0.3), vec2(0.2, 0.3), vec2(1., 0.)];
-        assert!(!is_valid(&t, &outline(&t, &edges)));
+        assert!(!is_valid(&t, &outline(&t, &edges, SEGMENTS)));
+    }
+
+    /// Curved edges are valid, the same for the same seed, and curved wherever the type has
+    /// an edge that is not I.
+    #[test]
+    fn curved_edges_are_valid_and_reproducible() {
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let bendable = (0..t.num_edge_shapes()).any(|id| t.edge_shape(id) != EdgeShape::I);
+            for seed in 0..4 {
+                let edges = curved_edges(&t, &mut SmallRng::seed_from_u64(seed));
+                assert!(
+                    is_valid(&t, &outline(&t, &edges, SEGMENTS)),
+                    "{}",
+                    t.tiling_type()
+                );
+                assert_eq!(edges, curved_edges(&t, &mut SmallRng::seed_from_u64(seed)));
+                assert_eq!(edges != default_edges(&t), bendable, "{}", t.tiling_type());
+            }
+        }
+    }
+
+    /// Curved edges still tile: every sample point around the origin lies in exactly one tile,
+    /// for every type. This needs neighbours to share their curves, and the U and S curves to
+    /// be symmetric.
+    #[test]
+    fn curved_tilings_cover_the_plane_once() {
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let o = outline(
+                &t,
+                &curved_edges(&t, &mut SmallRng::seed_from_u64(7)),
+                SEGMENTS,
+            );
+            let tiles: Vec<Vec<Vec2>> = (t.fill_region(-8.0, -8.0, 8.0, 8.0).iter())
+                .map(|tile| {
+                    o.iter()
+                        .map(|&p| tile.transform.transform_point2(p))
+                        .collect()
+                })
+                .collect();
+            for i in 0..20 {
+                for j in 0..20 {
+                    let p = vec2(i as f32 + 0.37, j as f32 + 0.61) * 0.15 - 1.5;
+                    let count = tiles.iter().filter(|tile| inside(p, tile)).count();
+                    assert_eq!(count, 1, "{} at {p}", t.tiling_type());
+                }
+            }
+        }
+    }
+
+    /// A curved U or S edge has no kink at its midpoint: the first half runs on into the
+    /// second in the same direction.
+    #[test]
+    fn curves_are_smooth_through_midpoints() {
+        let (mut kinks, mut checked) = (0.0f32, [0; 2]);
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let curves = curves(
+                &t,
+                &curved_edges(&t, &mut SmallRng::seed_from_u64(3)),
+                SEGMENTS,
+            );
+            for (id, half) in curves.iter().enumerate() {
+                let (tspi, i) = match t.edge_shape(id) {
+                    EdgeShape::U => (&TSPI_U, 0),
+                    EdgeShape::S => (&TSPI_S, 1),
+                    _ => continue,
+                };
+                let [a, b] = [half.len() - 2, half.len() - 1].map(|k| half[k]);
+                let into = tspi[0].transform_point2(b) - tspi[0].transform_point2(a);
+                let out = tspi[1].transform_point2(a) - tspi[1].transform_point2(b);
+                kinks = kinks.max(into.angle_to(out).abs());
+                checked[i] += 1;
+            }
+        }
+        assert!(checked.iter().all(|&c| c > 0), "{checked:?}");
+        assert!(kinks < 0.2, "kink of {kinks} rad");
+    }
+
+    /// Pressing on the drawn curve between two nodes inserts a node there, also where the
+    /// curve is further than the grab distance from the straight line between the nodes.
+    #[test]
+    fn nodes_are_inserted_on_the_curve() {
+        let t = ih(1);
+        let mut edges = default_edges(&t);
+        edges[0] = vec![vec2(0., 0.), vec2(0.5, 0.4), vec2(1., 0.)];
+        let part = t.parts().position(|s| s.id() == 0).unwrap();
+        let view = Affine2::from_scale(Vec2::splat(1000.0));
+        let m = view * t.parts().nth(part).unwrap().transform();
+        let at = m.transform_point2(curves(&t, &edges, SEGMENTS)[0][SEGMENTS / 2]);
+        let chord = dist_to_segment(
+            at,
+            m.transform_point2(edges[0][0]),
+            m.transform_point2(edges[0][1]),
+        );
+        assert!(chord > 8.0, "{chord}");
+        let grip = segment_at(&t, &edges, view, at, 8.0).expect("the curve");
+        assert_eq!((grip.id, grip.idx), (0, 1));
     }
 
     /// 100 points per tiling unit, as on a canvas.
@@ -327,7 +533,7 @@ mod tests {
         let to = on_segment + vec2(0.0, 20.0);
         drag(&t, &mut edges, VIEW, grip, to);
         assert_eq!(node_at(&t, &edges, VIEW, to, 8.0), Some(grip));
-        assert!(is_valid(&t, &outline(&t, &edges)));
+        assert!(is_valid(&t, &outline(&t, &edges, SEGMENTS)));
         assert!(remove(&t, &mut edges, VIEW, to, 8.0));
         assert_eq!(edges, default_edges(&t));
     }

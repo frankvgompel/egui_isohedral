@@ -115,7 +115,7 @@ mod tests {
                 events: events.collect(),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            crate::app::run_frame(&ctx, input, |ui| {
                 let field = ui.text_edit_singleline(&mut text);
                 if focus {
                     field.request_focus();
