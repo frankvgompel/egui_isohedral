@@ -1,11 +1,10 @@
 //! This module contains static data for the different parameters of all the different types of
 //! isohedral tilings.
 #![allow(non_upper_case_globals)]
-use crate::tiling::{
+use super::tiling::{
     EdgeShape::{self, *},
     TilingType,
 };
-
 
 /// Represents the complete description of a particular tiling type.
 #[derive(Debug, Default)]
@@ -243,15 +242,13 @@ pub(crate) static default_params_array_03: &[f32] =
     &[0.122_397_505, 0.5, 0.315_470_04, 0.5, 0.315_470_04, 0.5];
 pub(crate) static default_params_array_04: &[f32] =
     &[0.122_397_505, 0.5, 0.225_335_75, 0.225_335_75, 0.5];
-pub(crate) static default_params_array_05: &[f32] =
-    &[0.122_397_505, 0.5, 0.225_335_75, 0.625, 0.5];
+pub(crate) static default_params_array_05: &[f32] = &[0.122_397_505, 0.5, 0.225_335_75, 0.625, 0.5];
 pub(crate) static default_params_array_06: &[f32] = &[0.6, 0.196_416_77];
 pub(crate) static default_params_array_07: &[f32] = &[0.122_397_505, 0.5, 0.225_335_75];
 pub(crate) static default_params_array_08: &[f32] = &[];
 pub(crate) static default_params_array_09: &[f32] = &[0.122_397_505, 0.225_335_75];
 pub(crate) static default_params_array_10: &[f32] = &[0.122_397_505, 0.225_335_75, 0.5];
-pub(crate) static default_params_array_11: &[f32] =
-    &[0.122_397_505, 0.225_335_75, 0.225_335_75];
+pub(crate) static default_params_array_11: &[f32] = &[0.122_397_505, 0.225_335_75, 0.225_335_75];
 pub(crate) static default_params_array_12: &[f32] = &[0.216_506_35];
 pub(crate) static default_params_array_13: &[f32] = &[0.104_512_3, 0.65];
 pub(crate) static default_params_array_14: &[f32] = &[0.230_769_23, 0.5, 0.225_335_75];
@@ -489,26 +486,10 @@ pub(crate) static tiling_vertex_coefficients_array_21: &[f32] = &[
     1.688_749_6,
     -0.822_724_1,
 ];
-pub(crate) static tiling_vertex_coefficients_array_22: &[f32] = &[
-    1.0,
-    0.0,
-    0.75,
-    0.433_012_7,
-    0.0,
-    0.0,
-    0.75,
-    -0.433_012_7,
-];
-pub(crate) static tiling_vertex_coefficients_array_23: &[f32] = &[
-    0.5,
-    0.0,
-    0.0,
-    0.866_025_4,
-    -0.5,
-    0.0,
-    0.0,
-    -0.866_025_4,
-];
+pub(crate) static tiling_vertex_coefficients_array_22: &[f32] =
+    &[1.0, 0.0, 0.75, 0.433_012_7, 0.0, 0.0, 0.75, -0.433_012_7];
+pub(crate) static tiling_vertex_coefficients_array_23: &[f32] =
+    &[0.5, 0.0, 0.0, 0.866_025_4, -0.5, 0.0, 0.0, -0.866_025_4];
 pub(crate) static tiling_vertex_coefficients_array_24: &[f32] =
     &[0.0, 0.577_350_26, -1.0, 0.0, 1.0, 0.0];
 pub(crate) static tiling_vertex_coefficients_array_25: &[f32] = &[

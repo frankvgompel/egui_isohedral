@@ -1,9 +1,7 @@
 use std::fmt::Debug;
 
-
-use crate::tiling::{EdgeShape, IsohedralTiling};
-use crate::utils::{mat2, Affine2, Vec2, vec2};
-
+use super::tiling::{EdgeShape, IsohedralTiling};
+use crate::geom::{Affine2, Vec2, mat2, vec2};
 
 const EPSILON: f32 = 1e-7;
 
@@ -103,9 +101,9 @@ impl Iterator for TilingShapePartIterator<'_> {
                     [0, 1]
                 };
                 let ms = if shp == EdgeShape::U {
-                    &crate::utils::TSPI_U[..]
+                    &crate::geom::TSPI_U[..]
                 } else {
-                    &crate::utils::TSPI_S[..]
+                    &crate::geom::TSPI_S[..]
                 };
 
                 let data = if !self.second {
@@ -269,10 +267,7 @@ impl<'tiling> FillAlgorithm<'tiling> {
 
         let det = 1.0 / (t1.x * t2.y - t2.x * t1.y);
 
-        let m_bc = mat2(
-            vec2(t2.y * det, -t1.y * det),
-            vec2(-t2.x * det, t1.x * det),
-        );
+        let m_bc = mat2(vec2(t2.y * det, -t1.y * det), vec2(-t2.x * det, t1.x * det));
         let mut pts = [m_bc * a, m_bc * b, m_bc * c, m_bc * d];
         if det < 0.0 {
             pts.swap(1, 3);

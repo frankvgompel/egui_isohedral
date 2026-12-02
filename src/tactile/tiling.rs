@@ -1,8 +1,6 @@
-
-use crate::data::{tiling_type_data, TilingTypeData};
-use crate::iterators::{FillAlgorithm, TilingShapeIterator, TilingShapePartIterator};
-use crate::utils::{fill_affine, fill_vector, r_match, Affine2, Vec2, vec2};
-
+use super::data::{TilingTypeData, tiling_type_data};
+use super::iterators::{FillAlgorithm, TilingShapeIterator, TilingShapePartIterator};
+use crate::geom::{Affine2, M_ORIENTS, Vec2, fill_affine, fill_vector, r_match, vec2};
 
 /// One of the 93 isohedral tiling types. Can be used to initialise or reset an [`IsohedralTiling`]
 /// instance.
@@ -66,7 +64,7 @@ impl IsohedralTiling {
         self.recompute();
     }
 
-    /// # Accessors
+    // # Accessors
 
     /// The tiling type described by this instance.
     pub fn tiling_type(&self) -> TilingType {
@@ -126,7 +124,7 @@ impl IsohedralTiling {
     /// The return value can be 0, 1, 2, representing one of 3 possible colours. The parameters `t1`,
     /// `t2`, and `aspect` can be obtained while iterating over the tiles of a region. See
     /// [`iterators::FillRegionIterator`].
-    pub fn colour(&self, t1: isize, t2: isize, aspect: usize) -> usize{
+    pub fn colour(&self, t1: isize, t2: isize, aspect: usize) -> usize {
         let nc = self.ttd.colouring[18] as isize;
 
         let mut mt1 = t1 % nc;
@@ -160,7 +158,7 @@ impl IsohedralTiling {
         &self.t2
     }
 
-    /// # Iterators
+    // # Iterators
 
     /// Iterate over all the edge shapes of the prototile.
     #[allow(mismatched_lifetime_syntaxes)]
@@ -198,9 +196,9 @@ impl IsohedralTiling {
     /// Return all the vertex parameters.
     ///
     /// Note: not all tiling types have the same number of parameters. Only the first `n` values of the
-    /// returned array are valid, where `n` is the value returned by [`#num_params].
-    pub fn parameters(&self, params: &mut [f32; 6]) {
-        params.copy_from_slice(&self.parameters);
+    /// returned array are valid, where `n` is the value returned by [`num_params`](Self::num_params).
+    pub fn parameters(&self) -> [f32; 6] {
+        self.parameters
     }
 
     /// Set the vertex parameters.
@@ -239,7 +237,7 @@ impl IsohedralTiling {
             let ro = self.ttd.edge_orientations[2 * idx + 1];
             self.reversals[idx] = fl != ro;
             self.edges[idx] = r_match(&self.vertices[idx], &self.vertices[(idx + 1) % ntv])
-                * crate::utils::M_ORIENTS[2 * (fl as usize) + (ro as usize)];
+                * M_ORIENTS[2 * (fl as usize) + (ro as usize)];
         }
 
         // Recompute aspect xforms
