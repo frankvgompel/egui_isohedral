@@ -32,6 +32,7 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
                     .changed();
             }
             if changed {
+                app.morph.stop(); // the user takes over
                 app.tiling.set_parameters(&params);
             }
             if let Some(notice) = app.view.notice {
@@ -42,25 +43,12 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
                 };
                 ui.colored_label(colour, notice.to_string());
             }
-            let mut rng = rng();
             if ui.button("Random theme").clicked() {
-                app.set_params = true;
-                let rand_theme = rng.random_range(0..8);
-                app.colorix.update_theme(ctx, utils::THEMES[rand_theme])
-            }
-            if app.set_params {
-                let (r, g, b, _) = app.colorix.animator.tokenshifts[2].to_tuple();
-                let (r2, g2, b2, _) = app.colorix.animator.tokenshifts[1].to_tuple();
-                let shifted = [r, g, b, r2, g2, b2].map(|c| c as f32 / 255.);
-                if app.tiling.num_params() != 0 {
-                    let rand_param = rng.random_range(0..app.tiling.num_params());
-                    let mut params = app.tiling.parameters();
-                    params[rand_param] = shifted[rand_param];
-                    app.tiling.set_parameters(&params);
-                }
-                if app.colorix.animator.progress == 1. {
-                    app.set_params = false
-                }
+                // another theme than the current one, so the colours and the shape change
+                let current = *app.colorix.theme();
+                let others: Vec<_> = utils::THEMES.iter().filter(|&&t| t != current).collect();
+                let theme = *others[rng().random_range(0..others.len())];
+                app.colorix.update_theme(ctx, theme);
             }
         })
     });

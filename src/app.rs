@@ -1,5 +1,6 @@
 use crate::editor::Editor;
 use crate::interface;
+use crate::morph::{ANIM_TIME, Morph};
 use crate::prototile::{self, Edges};
 use crate::render::{Palette, TilingView};
 use crate::tactile::{IsohedralTiling, get_tiling_type};
@@ -14,7 +15,7 @@ pub struct App {
     pub edges: Edges,
     pub view: TilingView,
     pub editor: Editor,
-    pub set_params: bool,
+    pub morph: Morph,
 }
 
 impl eframe::App for App {
@@ -32,6 +33,7 @@ impl eframe::App for App {
 
         interface::draw_interface(self, ui);
         (self.editor).show(ui, &self.tiling, &mut self.edges, palette.tiles[0]);
+        self.morph.step(ui, &self.colorix, &mut self.tiling);
 
         let outline = prototile::outline(&self.tiling, &self.edges);
         let valid = prototile::is_valid(&self.tiling, &outline);
@@ -50,7 +52,7 @@ impl App {
         let mut app = App {
             colorix: Colorix::global(ctx, utils::SEVENTIES)
                 .animated()
-                .set_time(2.),
+                .set_time(ANIM_TIME),
             ..Default::default()
         };
         app.set_tiling_type(0);
@@ -59,6 +61,7 @@ impl App {
 
     /// Switch to tiling type `n` (0..81) with its default parameters and straight edges.
     pub fn set_tiling_type(&mut self, n: usize) {
+        self.morph.stop();
         self.tile_type_num = n;
         self.tiling = IsohedralTiling::new(get_tiling_type(n));
         self.edges = prototile::default_edges(&self.tiling);
@@ -67,6 +70,8 @@ impl App {
 
 pub fn init() -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
+        // room for both windows on the left; at 800 × 600 the editor covers the controls
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 800.0]),
         multisampling: 4, // anti-aliasing for the lyon meshes
         ..Default::default()
     };

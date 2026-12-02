@@ -27,7 +27,7 @@ pub enum EdgeShape {
 }
 
 /// Represents a particular isohedral tiling type.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct IsohedralTiling {
     pub(crate) tiling_type: TilingType,
     pub(crate) num_params: usize,
@@ -199,6 +199,13 @@ impl IsohedralTiling {
     /// returned array are valid, where `n` is the value returned by [`num_params`](Self::num_params).
     pub fn parameters(&self) -> [f32; 6] {
         self.parameters
+    }
+
+    /// The default parameters of this tiling type, padded like [`parameters`](Self::parameters).
+    pub fn default_parameters(&self) -> [f32; 6] {
+        let mut params = [0.0; 6];
+        params[..self.num_params].copy_from_slice(self.ttd.default_params);
+        params
     }
 
     /// Set the vertex parameters.
