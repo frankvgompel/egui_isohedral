@@ -1,4 +1,4 @@
-//! Geometry: glam types plus the coefficient arithmetic of the tactile port.
+//! Geometry: glam types, polygon predicates and the coefficient arithmetic of the tactile port.
 
 pub use glam::{Affine2, Vec2, mat2, vec2};
 
@@ -57,3 +57,69 @@ pub(crate) static TSPI_S: [Affine2; 2] = [
     aff([0.5, 0.0, 0.0, 0.5, 0.0, 0.0]),
     aff([-0.5, 0.0, 0.0, -0.5, 1.0, 0.0]),
 ];
+
+/// Distance from `p` to the segment `a`–`b`.
+pub fn dist_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    let t = if len2 > 0.0 {
+        ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    p.distance(a + t * ab)
+}
+
+/// Whether the closed polygon `points` neither crosses nor touches itself.
+pub fn is_simple(points: &[Vec2]) -> bool {
+    let n = points.len();
+    let edge = |i: usize| (points[i], points[(i + 1) % n]);
+    (0..n).all(|i| {
+        (i + 2..n)
+            .filter(|&j| !(i == 0 && j == n - 1)) // neighbours across the closing edge
+            .all(|j| !segments_meet(edge(i), edge(j)))
+    })
+}
+
+/// Closer than this (in tiling units) counts as touching.
+const TOUCH: f32 = 1e-5;
+
+/// Whether two segments cross or touch.
+fn segments_meet((a, b): (Vec2, Vec2), (c, d): (Vec2, Vec2)) -> bool {
+    let crosses = (d - c).perp_dot(a - c) * (d - c).perp_dot(b - c) < 0.0
+        && (b - a).perp_dot(c - a) * (b - a).perp_dot(d - a) < 0.0;
+    let touches = [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
+        .into_iter()
+        .any(|(p, s, e)| dist_to_segment(p, s, e) < TOUCH);
+    crosses || touches
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simple_polygons() {
+        let square = [vec2(0., 0.), vec2(1., 0.), vec2(1., 1.), vec2(0., 1.)];
+        let bowtie = [vec2(0., 0.), vec2(1., 1.), vec2(1., 0.), vec2(0., 1.)];
+        // the fourth vertex touches the first edge: a zero-width neck
+        let pinched = [
+            vec2(0., 0.),
+            vec2(2., 0.),
+            vec2(2., 1.),
+            vec2(1., 0.),
+            vec2(0., 1.),
+        ];
+        assert!(is_simple(&square));
+        assert!(!is_simple(&bowtie));
+        assert!(!is_simple(&pinched));
+        assert_eq!(
+            dist_to_segment(vec2(0.5, 1.0), vec2(0., 0.), vec2(1., 0.)),
+            1.0
+        );
+        assert_eq!(
+            dist_to_segment(vec2(3.0, 4.0), vec2(0., 0.), vec2(0., 0.)),
+            5.0
+        );
+    }
+}

@@ -30,7 +30,8 @@ impl eframe::App for App {
             line: tokens.low_contrast_text(),
         };
         let outline = prototile::outline(&self.tiling, &self.edges);
-        self.view.show(ui, &self.tiling, outline, &palette);
+        let valid = prototile::is_valid(&self.tiling, &outline);
+        self.view.show(ui, &self.tiling, outline, valid, &palette);
     }
 
     /// The window background follows the (animated) theme.

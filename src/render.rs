@@ -23,37 +23,60 @@ pub struct Palette {
     pub line: Color32,
 }
 
+/// Why the tiling is not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hidden {
+    /// The prototile crosses itself, so the tiles would overlap.
+    Invalid,
+    /// The visible area would need about this many tiles, more than `MAX_TILES`.
+    TooMany(usize),
+}
+
+impl std::fmt::Display for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Hidden::Invalid => write!(f, "Invalid prototile: the tiles would overlap"),
+            Hidden::TooMany(n) => write!(f, "Too many tiles to draw (~{n}), zoom in"),
+        }
+    }
+}
+
 /// State of the tiling view.
 #[derive(Default)]
 pub struct TilingView {
     /// Visible part of the scene, kept between frames.
     scene_rect: Option<Rect>,
     mesh: TileMesh,
-    /// Estimated number of tiles in the last frame, if it was too many to draw.
-    pub too_many: Option<usize>,
+    /// Why the tiling was not drawn in the last frame, if it wasn't.
+    pub hidden: Option<Hidden>,
 }
 
 impl TilingView {
-    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`.
+    /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`;
+    /// an invalid prototile (see `prototile::is_valid`) is not drawn.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         tiling: &IsohedralTiling,
         outline: Vec<Vec2>,
+        valid: bool,
         palette: &Palette,
     ) {
         // first frame: zoom 1 with the tiling origin in the centre
         let scene_rect = (self.scene_rect)
             .get_or_insert_with(|| Rect::from_center_size(Pos2::ZERO, ui.available_size()));
-        let too_many = egui::Scene::new()
+        let hidden = egui::Scene::new()
             .zoom_range(0.1..=10.0)
             .show(ui, scene_rect, |ui| {
+                if !valid {
+                    return Some(Hidden::Invalid);
+                }
                 let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
                 let zoom = to_screen.map_or(1.0, |t| t.scaling);
                 self.mesh.update(outline, zoom);
                 let (min, max) = match region(tiling, &self.mesh.outline, ui.clip_rect()) {
                     Ok(bounds) => bounds,
-                    Err(estimate) => return Some(estimate),
+                    Err(estimate) => return Some(Hidden::TooMany(estimate)),
                 };
                 let to_scene = Affine2::from_scale(Vec2::splat(UNIT));
                 for mesh in self.mesh.instances(tiling, min, max, to_scene, palette) {
@@ -62,8 +85,8 @@ impl TilingView {
                 None
             })
             .inner;
-        if too_many != self.too_many {
-            self.too_many = too_many;
+        if hidden != self.hidden {
+            self.hidden = hidden;
             ui.ctx().request_repaint(); // the controls already showed the old state this frame
         }
     }

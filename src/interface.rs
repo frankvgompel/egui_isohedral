@@ -27,16 +27,15 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
             for (i, p) in params.iter_mut().enumerate().take(app.tiling.num_params()) {
                 ui.add_space(5.);
                 changed |= ui
-                    .add(egui::Slider::new(p, 0.0..=1.).text(format!("v{i}")))
+                    .add(egui::Slider::new(p, 0.0..=2.).text(format!("v{i}")))
                     .changed();
             }
             if changed {
                 app.tiling.set_parameters(&params);
             }
-            if let Some(n) = app.view.too_many {
+            if let Some(hidden) = app.view.hidden {
                 ui.add_space(5.);
-                let warning = format!("Too many tiles to draw (~{n}), zoom in");
-                ui.colored_label(ui.visuals().error_fg_color, warning);
+                ui.colored_label(ui.visuals().error_fg_color, hidden.to_string());
             }
             let mut rng = rng();
             if ui.button("Random theme").clicked() {

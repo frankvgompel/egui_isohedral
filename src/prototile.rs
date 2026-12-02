@@ -1,6 +1,6 @@
 //! The prototile: canonical edge shapes and the outline derived from them.
 
-use crate::geom::Vec2;
+use crate::geom::{Vec2, is_simple};
 use crate::tactile::IsohedralTiling;
 
 /// Canonical edge shapes, indexed by edge-shape id. Each is a polyline from (0, 0) to (1, 0);
@@ -30,10 +30,32 @@ pub fn outline(tiling: &IsohedralTiling, edges: &[Vec<Vec2>]) -> Vec<Vec2> {
     out
 }
 
+/// Whether copies of the prototile tile the plane without overlapping: the lattice does not
+/// collapse and the outline neither crosses nor touches itself.
+pub fn is_valid(tiling: &IsohedralTiling, outline: &[Vec2]) -> bool {
+    tiling.t1().perp_dot(*tiling.t2()).abs() > 1e-6 && is_simple(outline)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geom::vec2;
     use crate::tactile::get_tiling_type;
+
+    /// Tiling type by its IH number.
+    fn ih(n: usize) -> IsohedralTiling {
+        (0..81)
+            .map(|i| IsohedralTiling::new(get_tiling_type(i)))
+            .find(|t| t.tiling_type().to_string() == format!("IH{n:02}"))
+            .unwrap()
+    }
+
+    fn with_params(mut t: IsohedralTiling, p: &[f32]) -> IsohedralTiling {
+        let mut params = t.parameters();
+        params[..p.len()].copy_from_slice(p);
+        t.set_parameters(&params);
+        t
+    }
 
     const EPS: f32 = 1e-5;
 
@@ -95,5 +117,38 @@ mod tests {
                 assert!((got - want).abs() < EPS, "IH04 part {i}: {got} != {want}");
             }
         }
+    }
+
+    #[test]
+    fn default_prototiles_are_valid() {
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            assert!(
+                is_valid(&t, &outline(&t, &default_edges(&t))),
+                "{}",
+                t.tiling_type()
+            );
+        }
+    }
+
+    /// IH30 crosses itself from v0 ≈ 0.49 (the README screenshot uses 0.5137); IH51 collapses
+    /// to a segment at (0.5, 0.5, 0.5).
+    #[test]
+    fn overlapping_prototiles_are_invalid() {
+        let valid = |t: &IsohedralTiling| is_valid(t, &outline(t, &default_edges(t)));
+        assert!(valid(&with_params(ih(30), &[0.45])));
+        assert!(!valid(&with_params(ih(30), &[0.5137])));
+        assert!(!valid(&with_params(ih(51), &[0.5, 0.5, 0.5])));
+    }
+
+    /// Edited edges count: a bump keeps IH01 valid, an edge that doubles back across itself not.
+    #[test]
+    fn edited_edges_are_checked() {
+        let t = ih(1);
+        let mut edges = default_edges(&t);
+        edges[0] = vec![vec2(0., 0.), vec2(0.5, 0.2), vec2(1., 0.)];
+        assert!(is_valid(&t, &outline(&t, &edges)));
+        edges[0] = vec![vec2(0., 0.), vec2(0.8, 0.3), vec2(0.2, 0.3), vec2(1., 0.)];
+        assert!(!is_valid(&t, &outline(&t, &edges)));
     }
 }
