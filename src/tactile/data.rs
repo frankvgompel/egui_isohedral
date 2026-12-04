@@ -38,14 +38,17 @@ impl Default for &'static TilingTypeData {
 /// This function panic if `n` is greater than 80.
 pub fn get_tiling_type(n: usize) -> TilingType {
     assert!(
-        n < 81,
+        n < NUM_TILING_TYPES,
         "There are only 81 valid isohedral tiling types, so n should be between 0 and 80"
     );
     TilingType(TILING_TYPES[n])
 }
 
+/// The number of valid/interesting tiling types.
+pub const NUM_TILING_TYPES: usize = 81;
+
 /// This array contains all the 81 valid/interesting tiling types out of the original 93.
-pub static TILING_TYPES: [usize; 81] = [
+pub static TILING_TYPES: [usize; NUM_TILING_TYPES] = [
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 50, 51, 52, 53,
     54, 55, 56, 57, 58, 59, 61, 62, 64, 66, 67, 68, 69, 71, 72, 73, 74, 76, 77, 78, 79, 81, 82, 83,

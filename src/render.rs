@@ -1,8 +1,8 @@
 //! The tiling view: the prototile is tessellated once and every tile is an affine copy of it,
 //! shown in an `egui::Scene` for panning and zooming.
 
-use crate::geom::{Affine2, Vec2, vec2};
-use crate::prototile;
+use crate::geom::{Affine2, Vec2, centroid, vec2};
+use crate::prototile::{self, EdgeStyle, SEGMENTS};
 use crate::tactile::IsohedralTiling;
 use eframe::egui::{self, Color32, Mesh, Pos2, Rangef, Rect, Shape, Ui, epaint::Vertex};
 use lyon::math::point;
@@ -28,6 +28,28 @@ const ZOOM_RANGE: Rangef = Rangef {
 pub struct Palette {
     pub tiles: [Color32; 3],
     pub line: Color32,
+}
+
+/// How every tile is shown relative to its place in the tiling: scaled and turned about its
+/// own centre. Animations use it; at rest the tiles fit together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pose {
+    pub scale: f32,
+    /// Radians, counter-clockwise in tile coordinates: mirrored tiles turn the other way.
+    pub turn: f32,
+}
+
+impl Pose {
+    pub const REST: Pose = Pose {
+        scale: 1.0,
+        turn: 0.0,
+    };
+}
+
+impl Default for Pose {
+    fn default() -> Self {
+        Self::REST
+    }
 }
 
 /// What the controls should mention about the tiling view.
@@ -61,16 +83,19 @@ pub struct TilingView {
 
 impl TilingView {
     /// Shows the tiling in a pannable, zoomable scene that fills the rest of `ui`, with curved
-    /// edges flattened for the zoom. An invalid prototile (see `prototile::is_valid`) is drawn
-    /// as well, with a notice that tiles overlap.
+    /// edges flattened for the zoom and every tile in `pose`. An invalid prototile (see
+    /// `prototile::is_valid`) is drawn as well, with a notice that tiles overlap.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         tiling: &IsohedralTiling,
         edges: &[Vec<Vec2>],
-        valid: bool,
+        style: EdgeStyle,
         palette: &Palette,
+        pose: Pose,
     ) {
+        let outline = prototile::outline(tiling, edges, style.segments(SEGMENTS));
+        let valid = prototile::is_valid(tiling, &outline);
         // first frame: zoom 1 with the tiling origin in the centre
         let scene_rect = (self.scene_rect)
             .get_or_insert_with(|| Rect::from_center_size(Pos2::ZERO, ui.available_size()));
@@ -79,7 +104,7 @@ impl TilingView {
             .show(ui, scene_rect, |ui| {
                 let to_screen = ui.ctx().layer_transform_to_global(ui.layer_id());
                 let zoom = to_screen.map_or(1.0, |t| t.scaling);
-                let outline = prototile::outline(tiling, edges, segments(zoom));
+                let outline = prototile::outline(tiling, edges, style.segments(segments(zoom)));
                 self.mesh.update(outline, zoom);
                 let max_tiles = MAX_VERTICES / self.mesh.vertices().max(1) as f32;
                 let visible = ui.clip_rect();
@@ -88,7 +113,9 @@ impl TilingView {
                     Err(estimate) => return Some(Notice::TooMany(estimate)),
                 };
                 let to_scene = Affine2::from_scale(Vec2::splat(UNIT));
-                let tiles = self.mesh.instances(tiling, min, max, to_scene, palette);
+                let tiles = self
+                    .mesh
+                    .instances(tiling, min, max, to_scene, palette, pose);
                 ui.painter().add(Shape::mesh(tiles));
                 (!valid).then_some(Notice::Overlap)
             })
@@ -152,6 +179,8 @@ pub struct TileMesh {
     outline: Vec<Vec2>,
     /// Zoom the outline stroke was built for.
     zoom: f32,
+    /// Centre of the tile, which a `Pose` turns about.
+    centre: Vec2,
     fill: Buffers,
     line: Buffers,
 }
@@ -185,6 +214,7 @@ impl TileMesh {
                 self.line.clear();
             }
         }
+        self.centre = centroid(&outline);
         self.outline = outline;
         self.zoom = zoom;
     }
@@ -202,8 +232,9 @@ impl TileMesh {
     }
 
     /// All tiles in the region `min..max` (tiling units) as one mesh in scene points, stacked
-    /// tile by tile: its fill, then its outline. Where copies overlap, a later tile covers an
-    /// earlier one like a paper cut-out; in a true tiling every edge still ends up whole.
+    /// tile by tile: its fill, then its outline, in `pose`. Where copies overlap, a later tile
+    /// covers an earlier one like a paper cut-out; in a true tiling every edge still ends up
+    /// whole.
     fn instances(
         &self,
         tiling: &IsohedralTiling,
@@ -211,10 +242,15 @@ impl TileMesh {
         max: Vec2,
         to_scene: Affine2,
         palette: &Palette,
+        pose: Pose,
     ) -> Mesh {
+        let c = self.centre;
+        let turned =
+            Affine2::from_scale_angle_translation(Vec2::splat(pose.scale), pose.turn, Vec2::ZERO);
+        let posed = Affine2::from_translation(c) * turned * Affine2::from_translation(-c);
         let mut mesh = Mesh::default();
         for tile in tiling.fill_region(min.x, min.y, max.x, max.y).iter() {
-            let m = to_scene * tile.transform;
+            let m = to_scene * tile.transform * posed;
             let colour = palette.tiles[tiling.colour(tile.t1, tile.t2, tile.aspect)];
             push(&mut mesh, &self.fill, m, colour);
             push(&mut mesh, &self.line, m, palette.line);
@@ -255,7 +291,7 @@ fn to_vec2(p: lyon::math::Point) -> Vec2 {
 mod tests {
     use super::*;
     use crate::geom::inside;
-    use crate::prototile::{SEGMENTS, default_edges, outline};
+    use crate::prototile::{default_edges, outline};
     use crate::tactile::get_tiling_type;
 
     /// The tiles of `region` leave no gaps along the border of the visible rectangle, for every
@@ -330,7 +366,9 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 800.0))),
                 ..Default::default()
             };
-            crate::app::run_frame(&ctx, input, |ui| view.show(ui, &t, &edges, true, &palette));
+            crate::app::run_frame(&ctx, input, |ui| {
+                view.show(ui, &t, &edges, EdgeStyle::Curves, &palette, Pose::REST);
+            });
             (view.scene_rect.expect("set by show"), view.mesh.zoom)
         };
         let (start, zoom) = frame(&mut view);
@@ -361,6 +399,7 @@ mod tests {
             Vec2::splat(3.0),
             Affine2::IDENTITY,
             &palette,
+            Pose::REST,
         );
         let (fill, line) = (mesh.fill.vertices.len(), mesh.line.vertices.len());
         assert!(tiles.vertices.len() >= 2 * (fill + line));
@@ -371,6 +410,36 @@ mod tests {
                 Color32::BLACK
             };
             assert_eq!(v.color, colour, "vertex {i}");
+        }
+    }
+
+    /// A pose turns and scales every tile about its own centre: at scale 0 each tile shrinks
+    /// to the centre of its place in the tiling.
+    #[test]
+    fn poses_keep_tiles_in_place() {
+        let t = IsohedralTiling::new(get_tiling_type(3));
+        let mut mesh = TileMesh::default();
+        mesh.update(outline(&t, &default_edges(&t), SEGMENTS), 1.0);
+        let palette = Palette {
+            tiles: [Color32::RED; 3],
+            line: Color32::BLACK,
+        };
+        let (min, max) = (Vec2::ZERO, Vec2::splat(3.0));
+        let gone = Pose {
+            scale: 0.0,
+            turn: 1.0,
+        };
+        let tiles = mesh.instances(&t, min, max, Affine2::IDENTITY, &palette, gone);
+        let per_tile = mesh.vertices();
+        let places = t.fill_region(min.x, min.y, max.x, max.y);
+        for (k, tile) in places.iter().enumerate() {
+            let centre = tile.transform.transform_point2(mesh.centre);
+            let vertices = &tiles.vertices[k * per_tile..(k + 1) * per_tile];
+            assert!(
+                vertices
+                    .iter()
+                    .all(|v| (vec2(v.pos.x, v.pos.y) - centre).length() < 1e-4)
+            );
         }
     }
 

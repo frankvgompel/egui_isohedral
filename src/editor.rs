@@ -1,9 +1,9 @@
 //! The prototile editor (tactile-js: the editor box of the interactive demo). Drag a node to
 //! move it, drag an edge to insert a node, right-click (shift-click, long touch) to delete one.
-//! Edges are drawn as the curves through their nodes.
+//! Edges are drawn as curves through their nodes, or as straight lines between them.
 
 use crate::geom::{Affine2, Vec2, vec2};
-use crate::prototile::{self, Edges, Grip, SEGMENTS};
+use crate::prototile::{self, EdgeStyle, Edges, Grip, SEGMENTS};
 use crate::render::TileMesh;
 use crate::tactile::{EdgeShape, IsohedralTiling};
 use eframe::egui::{self, Align2, Color32, CursorIcon, PointerButton, Pos2, Sense, Stroke, Ui};
@@ -25,20 +25,23 @@ pub struct Editor {
 }
 
 impl Editor {
+    /// Shows the editor window, with the edges drawn in `style`; returns whether the user
+    /// changed the edges this frame.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         tiling: &IsohedralTiling,
         edges: &mut Edges,
+        style: &mut EdgeStyle,
         fill: Color32,
-    ) {
-        egui::Window::new("Prototile")
+    ) -> bool {
+        let window = egui::Window::new("Prototile")
             .frame(egui::Frame::window(&ctx.global_style()).multiply_with_opacity(0.85))
             .pivot(Align2::LEFT_BOTTOM)
             .default_pos(ctx.content_rect().left_bottom() + egui::vec2(10.0, -10.0))
             .resizable(false)
             .show(ctx, |ui| {
-                self.canvas(ui, tiling, edges, fill);
+                let mut edited = self.canvas(ui, tiling, edges, fill, style.segments(SEGMENTS));
                 ui.weak("Drag a node or a line; right-click deletes a node");
                 let bendable =
                     (0..tiling.num_edge_shapes()).any(|id| tiling.edge_shape(id) != EdgeShape::I);
@@ -51,27 +54,46 @@ impl Editor {
                         .clicked()
                     {
                         *edges = prototile::curved_edges(tiling, &mut rand::rng());
+                        edited = true;
                     }
                     if ui.button("Straight edges").clicked() {
                         *edges = prototile::default_edges(tiling);
+                        edited = true;
+                    }
+                    let curves = ui.selectable_label(*style == EdgeStyle::Curves, "Curves");
+                    let tip = "Curves through the nodes, or straight lines between them";
+                    if curves.on_hover_text(tip).clicked() {
+                        *style = style.toggled();
                     }
                 });
+                edited
             });
+        window.and_then(|w| w.inner).unwrap_or(false)
     }
 
-    fn canvas(&mut self, ui: &mut Ui, tiling: &IsohedralTiling, edges: &mut Edges, fill: Color32) {
+    /// The canvas with the prototile, its edges drawn with `segments` per span; returns whether
+    /// the user changed the edges.
+    fn canvas(
+        &mut self,
+        ui: &mut Ui,
+        tiling: &IsohedralTiling,
+        edges: &mut Edges,
+        fill: Color32,
+        segments: usize,
+    ) -> bool {
         let (response, painter) =
             ui.allocate_painter(egui::vec2(SIZE, SIZE), Sense::click_and_drag());
         // the fit follows the tile, except while dragging: then the node stays under the pointer
         let fit = (self.drag).map_or_else(
-            || fit(&prototile::outline(tiling, edges, SEGMENTS)),
+            || fit(&prototile::outline(tiling, edges, segments)),
             |(_, fit)| fit,
         );
         let view = Affine2::from_translation(v(response.rect.min)) * fit;
 
         if response.drag_started_by(PointerButton::Primary) {
             let press = ui.input(|i| i.pointer.press_origin());
-            let grip = press.and_then(|p| prototile::grab(tiling, edges, view, v(p), GRAB));
+            let grip =
+                press.and_then(|p| prototile::grab(tiling, edges, view, v(p), GRAB, segments));
             self.drag = grip.map(|grip| (grip, fit));
         }
         if let (Some((grip, _)), Some(p)) = (self.drag, response.interact_pointer_pos())
@@ -83,10 +105,11 @@ impl Editor {
             self.drag = None; // released, or the window was hidden mid-drag
         }
         let shift_click = response.clicked() && ui.input(|i| i.modifiers.shift);
+        let mut removed = false;
         if (response.secondary_clicked() || response.long_touched() || shift_click)
             && let Some(p) = response.interact_pointer_pos()
         {
-            prototile::remove(tiling, edges, view, v(p), GRAB);
+            removed = prototile::remove(tiling, edges, view, v(p), GRAB);
         }
 
         let hover = response.hover_pos().map(v);
@@ -95,14 +118,14 @@ impl Editor {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         } else if node.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
-        } else if hover
-            .is_some_and(|p| prototile::segment_at(tiling, edges, view, p, GRAB).is_some())
-        {
+        } else if hover.is_some_and(|p| {
+            prototile::segment_at(tiling, edges, view, p, GRAB, segments).is_some()
+        }) {
             ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
         }
 
         // the tile, tinted when its copies overlap
-        let outline = prototile::outline(tiling, edges, SEGMENTS);
+        let outline = prototile::outline(tiling, edges, segments);
         let fill = if prototile::is_valid(tiling, &outline) {
             fill
         } else {
@@ -116,7 +139,7 @@ impl Editor {
             ui.visuals().strong_text_color(),
             ui.visuals().weak_text_color(),
         );
-        let curves = prototile::curves(tiling, edges, SEGMENTS);
+        let curves = prototile::curves(tiling, edges, segments);
         for s in tiling.parts() {
             let (m, ej) = (view * s.transform(), &curves[s.id()]);
             let line = ej.iter().map(|&q| pos(m.transform_point2(q))).collect();
@@ -149,6 +172,7 @@ impl Editor {
         if let Some(at) = active.and_then(|grip| node_position(tiling, edges, view, grip)) {
             painter.circle_stroke(pos(at), GRAB, Stroke::new(1.5, strong));
         }
+        self.drag.is_some() || removed
     }
 }
 

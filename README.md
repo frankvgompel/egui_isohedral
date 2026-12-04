@@ -21,8 +21,10 @@ The drawing of concave polygons is supported by the crate [Lyon](https://crates.
 | drag a node in the Prototile window | move it |
 | drag a line in the Prototile window | add a node there and move it |
 | New edges / Straight edges in the Prototile window | other curved edges / every edge straight |
+| Curves in the Prototile window | curves through the nodes, or straight lines between them |
 | right-click, shift-click or long touch on a node | delete it |
-| Random theme, the theme menu or ☀/🌙 | new colours; the tile shape morphs along |
+| Random theme, the theme menu or ☀/🌙 | new colours; the tiles move along |
+| drama slider | how much they move: calm, bold, spin or shuffle (another type, other colour roles) |
 
 ## Credit
 

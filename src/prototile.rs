@@ -11,6 +11,32 @@ pub type Edges = Vec<Vec<Vec2>>;
 
 /// Segments per span between two knots of a curved edge, in the editor and at zoom 1.
 pub const SEGMENTS: usize = 8;
+
+/// How edges are drawn: as curves through their knots, or as straight lines between them,
+/// the way they were drawn before curves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EdgeStyle {
+    #[default]
+    Curves,
+    Lines,
+}
+
+impl EdgeStyle {
+    /// Segments per span between two knots: `curved` for curves, one for straight lines.
+    pub fn segments(self, curved: usize) -> usize {
+        match self {
+            Self::Curves => curved,
+            Self::Lines => 1,
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Curves => Self::Lines,
+            Self::Lines => Self::Curves,
+        }
+    }
+}
 /// Largest offset of a knot from the straight edge in `curved_edges`, in edge lengths.
 const BEND: f32 = 0.3;
 
@@ -22,7 +48,7 @@ pub fn default_edges(tiling: &IsohedralTiling) -> Edges {
 /// Curved edges for a fresh tiling type, after the autodemo of tactile-js but with knots
 /// instead of Bézier control points: two knots on a J edge, one on the canonical half of an
 /// S edge, one plus the height of the midpoint on a U edge; I edges stay straight. The bend
-/// halves until the prototile is valid.
+/// halves until the prototile is valid, unless it overlaps with straight edges as well.
 pub fn curved_edges(tiling: &IsohedralTiling, rng: &mut impl RngExt) -> Edges {
     let shapes: Vec<[f32; 4]> = (0..tiling.num_edge_shapes())
         .map(|_| std::array::from_fn(|_| rng.random_range(-1.0..1.0)))
@@ -51,6 +77,10 @@ pub fn curved_edges(tiling: &IsohedralTiling, rng: &mut impl RngExt) -> Edges {
             })
             .collect()
     };
+    let straight = default_edges(tiling);
+    if !is_valid(tiling, &outline(tiling, &straight, SEGMENTS)) {
+        return shaped(BEND); // straighter edges would not help
+    }
     let mut bend = BEND;
     while bend > 0.01 {
         let curved = shaped(bend);
@@ -59,7 +89,7 @@ pub fn curved_edges(tiling: &IsohedralTiling, rng: &mut impl RngExt) -> Edges {
         }
         bend *= 0.5;
     }
-    default_edges(tiling)
+    straight
 }
 
 /// The edge shapes as drawn: a centripetal Catmull-Rom curve through the knots of every edge
@@ -109,10 +139,51 @@ fn straight(knots: &[Vec2]) -> bool {
     (knots.iter()).all(|&p| (b - a).perp_dot(p - a).abs() < 1e-6)
 }
 
-/// The stretch of `curve` (from `curves` with `SEGMENTS`) between knots `j` and `j + 1`.
-fn span(curve: &[Vec2], knots: usize, j: usize) -> &[Vec2] {
-    let step = if curve.len() == knots { 1 } else { SEGMENTS };
+/// The stretch of `curve` (from `curves` with `segments`) between knots `j` and `j + 1`.
+fn span(curve: &[Vec2], knots: usize, j: usize, segments: usize) -> &[Vec2] {
+    let step = if curve.len() == knots { 1 } else { segments };
     &curve[j * step..=(j + 1) * step]
+}
+
+/// `from` with every edge shape that has another number of knots than in `to` replaced by
+/// knots spread evenly along its drawn curve, so that the two blend knot by knot.
+pub fn conform(tiling: &IsohedralTiling, from: &[Vec<Vec2>], to: &[Vec<Vec2>]) -> Edges {
+    let curves = curves(tiling, from, SEGMENTS);
+    (from.iter().zip(to).zip(&curves))
+        .map(|((from, to), curve)| {
+            if from.len() == to.len() {
+                from.clone()
+            } else {
+                resample(curve, to.len())
+            }
+        })
+        .collect()
+}
+
+/// Knot by knot from `a` to `b`, which have the same shape (see `conform`).
+pub fn blend(a: &[Vec<Vec2>], b: &[Vec<Vec2>], t: f32) -> Edges {
+    (a.iter().zip(b))
+        .map(|(a, b)| a.iter().zip(b).map(|(p, q)| p.lerp(*q, t)).collect())
+        .collect()
+}
+
+/// `n` points (at least two) spread evenly along the polyline `line`, which keeps its ends.
+fn resample(line: &[Vec2], n: usize) -> Vec<Vec2> {
+    let lengths: Vec<f32> = line.windows(2).map(|s| s[0].distance(s[1])).collect();
+    let total: f32 = lengths.iter().sum();
+    let mut points = vec![line[0]];
+    let (mut i, mut walked) = (0, 0.0);
+    for k in 1..n - 1 {
+        let goal = total * k as f32 / (n - 1) as f32;
+        while i + 1 < lengths.len() && walked + lengths[i] < goal {
+            walked += lengths[i];
+            i += 1;
+        }
+        let t = ((goal - walked) / lengths[i].max(f32::EPSILON)).clamp(0.0, 1.0);
+        points.push(line[i].lerp(line[i + 1], t));
+    }
+    points.push(line[line.len() - 1]);
+    points
 }
 
 /// The prototile outline in tiling coordinates, with curved edges flattened to `segments` per
@@ -190,11 +261,12 @@ pub fn segment_at(
     view: Affine2,
     p: Vec2,
     r: f32,
+    segments: usize,
 ) -> Option<Grip> {
     if fixed_points(tiling, edges, view).any(|q| q.distance(p) < r) {
         return None;
     }
-    let curves = &curves(tiling, edges, SEGMENTS);
+    let curves = &curves(tiling, edges, segments);
     let spans = editable(tiling).flat_map(|(part, m, id, _)| {
         let (m, knots) = (view * m, edges[id].len());
         (0..knots - 1).map(move |j| {
@@ -204,7 +276,7 @@ pub fn segment_at(
                 idx: j + 1,
                 u_mid: false,
             };
-            let d = (span(&curves[id], knots, j).windows(2))
+            let d = (span(&curves[id], knots, j, segments).windows(2))
                 .map(|s| dist_to_segment(p, m.transform_point2(s[0]), m.transform_point2(s[1])))
                 .fold(f32::INFINITY, f32::min);
             (d, grip)
@@ -213,18 +285,20 @@ pub fn segment_at(
     nearest(spans, r)
 }
 
-/// Takes hold of the node at `p`, or inserts one on the edge at `p` (tactile-js: `startEdit`).
+/// Takes hold of the node at `p`, or inserts one on the edge at `p` (tactile-js: `startEdit`);
+/// the edges are drawn with `segments` per span.
 pub fn grab(
     tiling: &IsohedralTiling,
     edges: &mut [Vec<Vec2>],
     view: Affine2,
     p: Vec2,
     r: f32,
+    segments: usize,
 ) -> Option<Grip> {
     if let Some(grip) = node_at(tiling, edges, view, p, r) {
         return Some(grip);
     }
-    let grip = segment_at(tiling, edges, view, p, r)?;
+    let grip = segment_at(tiling, edges, view, p, r, segments)?;
     let q = to_edge(tiling, view, grip)?.transform_point2(p);
     edges[grip.id].insert(grip.idx, q);
     Some(grip)
@@ -468,6 +542,51 @@ mod tests {
         }
     }
 
+    /// Edges with other numbers of knots are resampled along their drawn curve, ends kept, so
+    /// they blend knot by knot into the target; matching edges are left as they are.
+    #[test]
+    fn conform_and_blend() {
+        for n in 0..81 {
+            let t = IsohedralTiling::new(get_tiling_type(n));
+            let to = curved_edges(&t, &mut SmallRng::seed_from_u64(1));
+            for from in [
+                default_edges(&t),
+                curved_edges(&t, &mut SmallRng::seed_from_u64(2)),
+            ] {
+                let conformed = conform(&t, &from, &to);
+                let drawn = curves(&t, &from, SEGMENTS);
+                for (id, knots) in conformed.iter().enumerate() {
+                    assert_eq!(knots.len(), to[id].len());
+                    if from[id].len() == to[id].len() {
+                        assert_eq!(knots, &from[id]);
+                    }
+                    assert_eq!((knots[0], knots.last()), (from[id][0], from[id].last()));
+                    let on_curve = |q: &Vec2| {
+                        let d = drawn[id]
+                            .windows(2)
+                            .map(|s| dist_to_segment(*q, s[0], s[1]));
+                        d.fold(f32::INFINITY, f32::min) < 1e-5
+                    };
+                    assert!(knots.iter().all(on_curve), "{} edge {id}", t.tiling_type());
+                }
+                assert_eq!(blend(&conformed, &to, 0.0), conformed);
+                assert_eq!(blend(&conformed, &to, 1.0), to);
+            }
+        }
+    }
+
+    /// Drawn as lines, the outline runs straight from knot to knot.
+    #[test]
+    fn lines_run_from_knot_to_knot() {
+        let t = ih(1);
+        let mut edges = default_edges(&t);
+        edges[0] = vec![vec2(0., 0.), vec2(0.5, 0.4), vec2(1., 0.)];
+        let segments = EdgeStyle::Lines.segments(SEGMENTS);
+        assert_eq!(curves(&t, &edges, segments), edges);
+        let (lines, curved) = (outline(&t, &edges, segments), outline(&t, &edges, SEGMENTS));
+        assert!(lines.len() < curved.len());
+    }
+
     /// A curved U or S edge has no kink at its midpoint: the first half runs on into the
     /// second in the same direction.
     #[test]
@@ -514,7 +633,7 @@ mod tests {
             m.transform_point2(edges[0][1]),
         );
         assert!(chord > 8.0, "{chord}");
-        let grip = segment_at(&t, &edges, view, at, 8.0).expect("the curve");
+        let grip = segment_at(&t, &edges, view, at, 8.0, SEGMENTS).expect("the curve");
         assert_eq!((grip.id, grip.idx), (0, 1));
     }
 
@@ -528,7 +647,7 @@ mod tests {
         let mut edges = default_edges(&t);
         let first = t.parts().next().unwrap();
         let on_segment = (VIEW * first.transform()).transform_point2(vec2(0.5, 0.0));
-        let grip = grab(&t, &mut edges, VIEW, on_segment, 8.0).expect("a segment");
+        let grip = grab(&t, &mut edges, VIEW, on_segment, 8.0, SEGMENTS).expect("a segment");
         assert_eq!((grip.idx, edges[grip.id].len()), (1, 3));
         let to = on_segment + vec2(0.0, 20.0);
         drag(&t, &mut edges, VIEW, grip, to);
@@ -547,7 +666,7 @@ mod tests {
         let s_mids = s_mids.map(|s| (VIEW * s.transform()).transform_point2(Vec2::X));
         let vertices = t.vertices().iter().map(|&v| VIEW.transform_point2(v));
         for p in vertices.chain(s_mids) {
-            assert_eq!(grab(&t, &mut edges, VIEW, p, 8.0), None, "{p}");
+            assert_eq!(grab(&t, &mut edges, VIEW, p, 8.0, SEGMENTS), None, "{p}");
         }
         assert_eq!(edges, default_edges(&t));
     }
@@ -562,7 +681,7 @@ mod tests {
             .find(|s| s.shape() == EdgeShape::U && !s.second())
             .unwrap();
         let mid = (VIEW * u.transform()).transform_point2(Vec2::X);
-        let grip = grab(&t, &mut edges, VIEW, mid, 8.0).expect("the U midpoint");
+        let grip = grab(&t, &mut edges, VIEW, mid, 8.0, SEGMENTS).expect("the U midpoint");
         assert!(grip.u_mid);
         drag(&t, &mut edges, VIEW, grip, mid + vec2(15.0, 25.0));
         let end = *edges[grip.id].last().unwrap();

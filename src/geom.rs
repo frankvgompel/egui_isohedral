@@ -131,6 +131,22 @@ pub fn catmull_rom(knots: &[Vec2], n: usize) -> Vec<Vec2> {
     curve
 }
 
+/// Centre of area of the polygon `points`; their mean when it has no area.
+pub fn centroid(points: &[Vec2]) -> Vec2 {
+    let (mut area, mut sum) = (0.0, Vec2::ZERO);
+    for (i, &a) in points.iter().enumerate() {
+        let b = points[(i + 1) % points.len()];
+        let cross = a.perp_dot(b);
+        area += cross;
+        sum += (a + b) * cross;
+    }
+    if area.abs() > 1e-9 {
+        sum / (3.0 * area)
+    } else {
+        points.iter().sum::<Vec2>() / points.len() as f32
+    }
+}
+
 /// Even-odd point-in-polygon test.
 #[cfg(test)]
 pub fn inside(p: Vec2, poly: &[Vec2]) -> bool {

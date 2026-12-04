@@ -1,11 +1,16 @@
 use crate::app::App;
+use crate::morph::Drama;
 use crate::render::Notice;
+use crate::tactile::NUM_TILING_TYPES;
 use eframe::egui::{self, Key};
 use egui_colors::utils;
 use rand::{RngExt, rng};
 
-/// Index of the last of the 81 tiling types.
-const LAST_TYPE: usize = 80;
+/// Index of the last tiling type.
+const LAST_TYPE: usize = NUM_TILING_TYPES - 1;
+/// The keys, for the tooltip of the type slider.
+const KEYS: &str =
+    "← / →  previous / next type\nspace  hide or show the windows\n, / .  zoom out / in";
 /// Zoom step of the `,` and `.` keys, as in tactile-js.
 const ZOOM_STEP: f32 = 0.9;
 
@@ -48,13 +53,9 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
         ui.vertical_centered(|ui| {
             let mut type_nr = app.tile_type_num;
             ui.add_space(5.);
-            if ui
-                .add(
-                    egui::Slider::new(&mut type_nr, 0..=LAST_TYPE)
-                        .text(format!("type: {}", app.tiling.tiling_type())),
-                )
-                .changed()
-            {
+            let types = egui::Slider::new(&mut type_nr, 0..=LAST_TYPE)
+                .text(format!("type: {}", app.tiling.tiling_type()));
+            if ui.add(types).on_hover_text(KEYS).changed() {
                 app.set_tiling_type(type_nr);
             };
             let mut params = app.tiling.parameters();
@@ -85,7 +86,13 @@ pub fn draw_interface(app: &mut App, ctx: &egui::Context) {
                 app.colorix.update_theme(ctx, theme);
             }
             ui.add_space(5.);
-            ui.weak("← → type · space hides the windows · , . zoom");
+            let mut level = Drama::ALL.iter().position(|&d| d == app.drama).unwrap_or(0);
+            let drama = egui::Slider::new(&mut level, 0..=Drama::ALL.len() - 1)
+                .show_value(false)
+                .text(format!("drama: {}", app.drama.name()));
+            if ui.add(drama).on_hover_text(app.drama.describe()).changed() {
+                app.drama = Drama::ALL[level];
+            }
         })
     });
 }

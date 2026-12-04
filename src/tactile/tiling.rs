@@ -4,7 +4,7 @@ use crate::geom::{Affine2, M_ORIENTS, Vec2, fill_affine, fill_vector, r_match, v
 
 /// One of the 93 isohedral tiling types. Can be used to initialise or reset an [`IsohedralTiling`]
 /// instance.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TilingType(pub(crate) usize);
 
 impl std::fmt::Display for TilingType {
